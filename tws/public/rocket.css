@@ -697,3 +697,31 @@ html[data-theme="pro"] .footer { background: #0a0d16; }
 .auth-later{background:none;border:0;color:var(--text-muted);font:inherit;font-size:.88rem;text-decoration:underline;cursor:pointer;margin-top:6px}
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:100;background:var(--card-bg);color:var(--text-main);border:1px solid var(--border-light,var(--border));border-radius:14px;padding:12px 20px;font-weight:600;font-size:.92rem;box-shadow:0 14px 40px -10px rgba(0,0,0,.6);max-width:min(560px,92vw);text-align:center}
 @media(max-width:700px){.acct-name{display:none}.acct-chip{padding:3px}}
+
+/* TradeStation Customer ID step (order page) */
+.tsbox{border:1px solid var(--card-border);background:var(--input-bg);border-radius:16px;padding:22px;margin:18px 0 6px}
+.tsbox h3{margin:14px 0 8px}
+.steps{list-style:none;margin:14px 0 6px;padding:0}
+.steps li{position:relative;display:flex;align-items:center;gap:12px;padding:7px 0;font-size:.92rem;color:var(--text-dim);font-weight:600;flex-wrap:wrap}
+.steps li:not(:last-child)::after{content:"";position:absolute;left:12px;top:34px;bottom:-7px;width:2px;background:var(--border-light)}
+.steps li.done:not(:last-child)::after{background:var(--success)}
+.steps .dot{flex:none;width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border-light);font-size:.78rem;background:var(--input-bg);position:relative;z-index:1}
+.steps li.now{color:var(--text-main)}.steps li.now .dot{background:var(--primary);border-color:var(--primary);color:#fff}
+.steps li.done{color:var(--text-main)}.steps li.done .dot{background:var(--success);border-color:var(--success);color:#fff}
+.steps .when{font-weight:500;font-size:.8rem;color:var(--text-dim)}.steps .when.warn{color:var(--amber)}
+.idform label{display:block;font-weight:700;font-size:.92rem;margin-bottom:6px}
+.idform input{width:100%;max-width:340px;font-size:1.05rem;letter-spacing:.04em}
+.idform .safe{margin:16px 0 8px;font-size:.88rem;color:var(--text-muted)}
+.tsfaq summary{cursor:pointer;font-weight:600;font-size:.9rem;color:var(--primary)}
+.tsfaq p{margin-top:8px}
+@media (min-width:769px) and (max-width:1100px){.nav-links{gap:16px}.nav-links a{font-size:.85rem}}
+
+/* reviews page */
+.rv-sum{display:flex;gap:32px;align-items:center;flex-wrap:wrap}
+.rv-score{text-align:center;min-width:120px}.rv-big{font-size:3.4rem;font-weight:800;line-height:1}
+.rv-stars{color:#f59e0b;letter-spacing:2px}
+.rv-bars{flex:1;min-width:200px}.rv-row{display:flex;align-items:center;gap:10px;font-size:.85rem;margin:4px 0}
+.rv-track{flex:1;height:8px;border-radius:99px;background:var(--border)}.rv-fill{height:100%;border-radius:99px;background:#f59e0b}
+.rv-item{padding:18px 0;border-bottom:1px solid var(--border)}.rv-top,.rv-line{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.rv-line{margin:4px 0 8px}
+.rv-badge{font-size:.72rem;font-weight:700;color:var(--success);border:1px solid var(--success);border-radius:99px;padding:1px 8px}
+.rv-pick{display:flex;gap:4px;margin:6px 0 14px}.rv-star{background:none;border:0;cursor:pointer;font-size:2rem;line-height:1;color:var(--border-light);padding:0 2px}.rv-star.on{color:#f59e0b}

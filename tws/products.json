@@ -7,6 +7,7 @@
   "description": "A PDF guide that explains how order flow data is produced and how traders read it. It covers volume profile, delta, absorption and how to journal what you observe. Educational material for self-directed traders.",
   "category": "Strategy",
   "price": 49,
+  "tradestation": true,
   "format": "PDF",
   "features": [
    "How order flow data is produced",

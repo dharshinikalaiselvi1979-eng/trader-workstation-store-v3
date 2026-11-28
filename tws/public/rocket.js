@@ -254,7 +254,7 @@
 
   function build() {
     var path = location.pathname;
-    var nav = [['/', 'Home'], ['/products', 'Products'], ['/strategies', 'Strategies'], ['/blog', 'Blog'], ['/contact.html', 'Contact']];
+    var nav = [['/', 'Home'], ['/products', 'Products'], ['/blog', 'Blog'], ['/activate.html', 'Activate'], ['/reviews.html', 'Reviews'], ['/contact.html', 'Contact']];
     var sw = h('div', { class: 'theme-switcher', role: 'group', 'aria-label': 'Theme switcher' }, ['simple', 'pro', 'fancy'].map(function (t) {
       return h('button', { class: 'theme-btn' + (t === root.dataset.theme ? ' active' : ''), 'data-theme': t, 'aria-label': t + ' theme', text: t[0].toUpperCase() + t.slice(1), onclick: function () {
         root.dataset.theme = t; setLS('tws_theme', t); sw.querySelectorAll('.theme-btn').forEach(function (b) { b.classList.toggle('active', b.dataset.theme === t); }); } });
@@ -267,7 +267,7 @@
       h('nav', {}, h('ul', { class: 'nav-links' }, nav.map(function (n) { return h('li', {}, h('a', { href: n[0], text: n[1], 'aria-current': path === n[0] ? 'page' : null })); }))),
       h('div', { class: 'nav-actions' }, sw, cartBtn)));
     var main = document.querySelector('main'); document.body.insertBefore(header, main || document.body.firstChild);
-    document.body.insertBefore(buildTicker(), main || header.nextSibling);
+    // market ticker bar removed (to bring it back, restore: document.body.insertBefore(buildTicker(), main || header.nextSibling);)
     document.body.insertBefore(h('a', { href: '#main', style: 'position:absolute;left:-999px', onfocus: function (e) { e.target.style.left = '10px'; }, text: 'Skip to content' }), header);
     if (main) main.id = main.id || 'main';
 
@@ -275,7 +275,7 @@
     document.body.appendChild(h('footer', { class: 'footer' }, h('div', { class: 'container' }, h('div', { class: 'footer-grid' },
       h('div', { class: 'footer-brand' }, h('a', { class: 'brand', href: '/' }, logo(24), h('span', { text: 'TraderWorkStation' })),
         h('p', { class: 'footer-tagline' }, 'Professional trading resources with a ', h('span', { class: 'refund-days', text: '14' }), '-day guarantee. Educational use only.')),
-      col('Platform', [['/products', 'Products'], ['/strategies', 'Strategies'], ['/#live', 'Live Sessions'], ['/blog', 'Blog'], ['/find-orders.html', 'Find my orders']]),
+      col('Platform', [['/products', 'Products'], ['/#live', 'Live Sessions'], ['/blog', 'Blog'], ['/activate.html', 'Activate indicator'], ['/reviews.html', 'Reviews'], ['/find-orders.html', 'Find my orders']]),
       col('Company', [['/about.html', 'About'], ['/contact.html', 'Contact'], ['/faq.html', 'FAQ']]),
       col('Legal', [['/privacy.html', 'Privacy Policy'], ['/terms.html', 'Terms of Service'], ['/refund-policy.html', 'Refund Policy'], ['/risk-disclosure.html', 'Risk Disclosure']])),
       h('div', { class: 'footer-bottom' }, h('div', { text: '© 2026 Trader WorkStation. All rights reserved.' }), h('div', {}, h('div', { text: 'Trading involves substantial risk of loss. Educational use only, not financial advice.' }), h('div', { id: 'marketNote', style: 'margin-top:6px;opacity:.8' }))))));

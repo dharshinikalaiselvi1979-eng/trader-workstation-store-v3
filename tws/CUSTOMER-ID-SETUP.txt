@@ -1,0 +1,8 @@
+TradeStation Customer ID step - how to switch it on
+1. In products.json add   "tradestation": true   to each indicator product (next to "price"). Other products are unchanged.
+2. Optional: add ADMIN_EMAIL=you@yourdomain.com to .env to get an email when a customer sends an ID.
+3. npm start. After payment, those buyers see a 4-step guide and the Customer ID form on their order page.
+4. Admin > Licenses: Approve (unlocks the download and emails the customer), Send back (with a note), Revoke, Re-activate.
+The download is locked until you approve. IDs are numbers only (4-12 digits): change validTsId in server.js if TradeStation IDs differ.
+
+Customer page: /activate.html ("Activate" in the top menu and footer). It finds the buyer's indicator orders on their device (or via Google sign-in / ?session_id=) and shows the Customer ID form. If none are found it links to "Find my orders".
