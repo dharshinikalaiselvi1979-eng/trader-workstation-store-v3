@@ -15,6 +15,12 @@
    "Absorption and imbalance explained",
    "A journaling template for your own review"
   ],
+  "images": [
+   "/images/guide-1.jpg",
+   "/images/guide-2.jpg",
+   "/images/guide-3.jpg",
+   "/images/guide-4.jpg"
+  ],
   "image": "/images/guide-1.jpg"
  },
  {

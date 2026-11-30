@@ -2,7 +2,9 @@
   var root = document.documentElement;
   function getLS(k, d) { try { return localStorage.getItem(k) || d; } catch (e) { return d; } }
   function setLS(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
-  var theme = getLS('tws_theme', 'fancy'); if (['simple', 'pro', 'fancy'].indexOf(theme) < 0) theme = 'fancy';
+  // first visit to the home page: show the welcome (landing) page once, then remember the choice
+  if ((location.pathname === '/' || location.pathname === '/index.html') && !getLS('tws_welcomed', '') && !/[?&]welcomed=1/.test(location.search) && !/bot|crawl|spider|slurp|lighthouse/i.test(navigator.userAgent)) { location.replace('/welcome.html'); return; }
+  var theme = (new URLSearchParams(location.search)).get('theme') || getLS('tws_theme', 'fancy'); if (['simple', 'fancy'].indexOf(theme) < 0) theme = 'fancy'; if ((new URLSearchParams(location.search)).get('theme')) setLS('tws_theme', theme);  // Day = simple, Night = fancy
   root.dataset.theme = theme;
 
   function h(tag, props) {
@@ -18,10 +20,14 @@
   var money = function (n) { return '$' + Number(n).toFixed(2); }, cents = function (n) { return money(n / 100); };
   // trusted constant SVG strings only (never visitor text)
   function svg(s) { var d = document.createElement('span'); d.innerHTML = s; return d.firstChild; }
+  // The TWS logo: your picture, pixel for pixel on dark backgrounds (the black is see-through). Small copy for n <= 48 so it is never squashed down by the browser. n = height in px; the small file is plenty up to ~80px.
+  function logoImg(n) { return h('img', { class: 'brand-logo-img', src: n <= 48 ? '/images/tws-logo-xs.webp' : '/images/tws-logo-sm.webp', alt: '', width: Math.round(n * 1.534), height: n, decoding: 'async' }); }
   var ICON = {
     logo: function (n) { return '<svg width="' + n + '" height="' + n + '" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 20L12 4L21 20H16L12 12L8 20H3Z" fill="#3b82f6"/></svg>'; },
     cart: function (n) { return '<svg width="' + n + '" height="' + n + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>'; },
     arrow: function (n) { return '<svg width="' + n + '" height="' + n + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>'; },
+    sun: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>',
+    moon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z"/></svg>',
     star: '<svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>'
   };
 
@@ -83,8 +89,6 @@
         var s = items.map(function (i) { return i.symbol; }).join(',');
         if (s !== sig) { sig = s; track.textContent = ''; track.appendChild(group(items, false)); track.appendChild(group(items, true)); track.style.setProperty('--dur', Math.max(30, items.length * 7) + 's'); }
         paint(items);
-        var f = document.getElementById('marketNote');
-        if (f) f.textContent = 'Market prices are for information only, may be delayed, and are not financial advice. Data: ' + (d.sources || []).join(', ') + '.';
       }).catch(function () {});
     }
     update(); setInterval(update, 20000); return bar;
@@ -136,9 +140,30 @@
       var history = state.filter(function (m) { return !m.err; }).map(function (m) { return { role: m.role, content: m.text }; });
       state.push({ role: 'user', text: text }); paint();
       var typing = h('div', { class: 'ai-msg bot ai-typing', text: 'Typing…' }); msgs.appendChild(typing); msgs.scrollTop = msgs.scrollHeight;
-      api('/api/assistant', { message: text, history: history, orders: orders(), page: location.pathname }).then(function (d) { state.push({ role: 'assistant', text: d.reply, sug: d.suggestions, more: d.more }); })
+      // stream: the answer appears word by word as soon as the first words are ready (the server falls back to one JSON reply when it cannot stream)
+      fetch('/api/assistant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, history: history, orders: orders(), page: location.pathname, stream: true }) }).then(function (r) {
+        var ct = r.headers.get('content-type') || '';
+        if (!r.ok || ct.indexOf('ndjson') < 0 || !r.body || !r.body.getReader) return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'Something went wrong.'); return d; });
+        return readStream(r, typing);
+      }).then(function (d) { state.push({ role: 'assistant', text: d.reply, sug: d.suggestions, more: d.more }); })
         .catch(function (e) { state.push({ role: 'assistant', text: e.message || 'Sorry, I could not answer that. Please try again or use the contact page.', err: true }); })
         .then(function () { busy = false; saveState(); paint(); input.focus(); });
+    }
+    function readStream(r, bubbleEl) {
+      var rd = r.body.getReader(), dec = new TextDecoder(), buf = '', acc = '', fin = null;
+      function line(l) {
+        if (!l.trim()) return; var j; try { j = JSON.parse(l); } catch (e) { return; }
+        if (j.t === 'd') { acc += j.x; if (bubbleEl.className.indexOf('ai-typing') >= 0) bubbleEl.className = 'ai-msg bot'; bubbleEl.textContent = acc; msgs.scrollTop = msgs.scrollHeight; }
+        else if (j.t === 'done') fin = j;
+      }
+      function pump() {
+        return rd.read().then(function (x) {
+          if (x.done) { if (buf) line(buf); return fin || { reply: acc || 'Sorry, I could not answer that. Please try again or use the contact page.', suggestions: [], more: '' }; }
+          buf += dec.decode(x.value, { stream: true }); var i; while ((i = buf.indexOf('\n')) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1); }
+          return pump();
+        });
+      }
+      return pump();
     }
     function toggle(open) { panel.hidden = !open; fab.classList.toggle('open', open); try { sessionStorage.setItem(OPEN, open ? '1' : ''); } catch (e) {} if (open) { start(); paint(); setTimeout(function () { input.focus(); }, 50); } }
     document.body.appendChild(panel); document.body.appendChild(fab);
@@ -168,7 +193,7 @@
       var gbtn = h('div', { class: 'auth-gbtn' });
       loginModal = h('div', { class: 'auth-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Sign in', hidden: 'hidden', onclick: function (e) { if (e.target === loginModal) { dismiss(); } } },
         h('div', { class: 'auth-card' }, h('button', { class: 'auth-x', 'aria-label': 'Close', text: '✕', onclick: function () { dismiss(); } }),
-          h('div', { class: 'brand-logo', style: 'margin:0 auto 14px' }, svg(ICON.logo(36))),
+          h('div', { class: 'brand-logo', style: 'margin:0 auto 14px' }, logoImg(72)),
           h('h3', { text: 'Welcome to TraderWorkStation' }),
           h('p', { class: 'lead', style: 'font-size:1rem', text: 'Sign in with Google to save your orders, get personal help from our assistant and receive a welcome email.' }),
           gbtn, h('p', { class: 'msg', role: 'alert' }),
@@ -183,6 +208,7 @@
       loginModal.gbtn.textContent = ''; google.accounts.id.renderButton(loginModal.gbtn, { theme: 'filled_blue', size: 'large', shape: 'pill', text: 'continue_with', width: 280 });
     });
   }
+  window.twsOpenLogin = function () { openLogin(); };
   function signOut() {
     post('/api/auth/logout', {}).then(function () { auth.user = null; try { google.accounts.id.disableAutoSelect(); } catch (e) {} drawAuth(); toast('You are signed out.'); window.dispatchEvent(new Event('tws-auth')); });
   }
@@ -191,7 +217,7 @@
     if (!auth.cfg || !auth.cfg.enabled) return;
     if (!auth.user) { authBox.appendChild(h('button', { class: 'acct-btn', type: 'button', text: 'Sign in', onclick: openLogin })); return; }
     var u = auth.user, face = u.picture ? h('img', { src: u.picture, alt: '', width: 30, height: 30, referrerpolicy: 'no-referrer' }) : h('span', { class: 'acct-initial', text: String(u.name || u.email)[0].toUpperCase() });
-    var menu = h('div', { class: 'acct-menu', hidden: 'hidden' }, h('div', { class: 'acct-email', text: u.email }), h('a', { href: '/my-account.html', text: 'My orders' }), h('button', { type: 'button', text: 'Sign out', onclick: signOut }));
+    var menu = h('div', { class: 'acct-menu', hidden: 'hidden' }, h('div', { class: 'acct-email', text: u.email }), h('a', { href: '/dashboard.html', text: 'My dashboard' }), h('a', { href: '/my-account.html', text: 'My orders' }), h('button', { type: 'button', text: 'Sign out', onclick: signOut }));
     var chip = h('button', { class: 'acct-chip', type: 'button', 'aria-haspopup': 'true', 'aria-label': 'Account menu', onclick: function (e) { e.stopPropagation(); menu.hidden = !menu.hidden; } }, face, h('span', { class: 'acct-name', text: String(u.name || '').split(' ')[0] }));
     document.addEventListener('click', function () { menu.hidden = true; });
     authBox.appendChild(chip); authBox.appendChild(menu);
@@ -254,31 +280,59 @@
 
   function build() {
     var path = location.pathname;
-    var nav = [['/', 'Home'], ['/products', 'Products'], ['/blog', 'Blog'], ['/activate.html', 'Activate'], ['/reviews.html', 'Reviews'], ['/contact.html', 'Contact']];
-    var sw = h('div', { class: 'theme-switcher', role: 'group', 'aria-label': 'Theme switcher' }, ['simple', 'pro', 'fancy'].map(function (t) {
-      return h('button', { class: 'theme-btn' + (t === root.dataset.theme ? ' active' : ''), 'data-theme': t, 'aria-label': t + ' theme', text: t[0].toUpperCase() + t.slice(1), onclick: function () {
-        root.dataset.theme = t; setLS('tws_theme', t); sw.querySelectorAll('.theme-btn').forEach(function (b) { b.classList.toggle('active', b.dataset.theme === t); }); } });
+    var nav = [['/', 'Home'], ['/dashboard.html', 'Dashboard'], ['/products', 'Products'], ['/live.html', 'Live'], ['/blog', 'Blog'], ['/activate.html', 'Activate'], ['/reviews.html', 'Reviews'], ['/contact.html', 'Contact']];
+    var sw = h('div', { class: 'theme-switcher', role: 'group', 'aria-label': 'Day or night theme' }, [['simple', 'Day', ICON.sun], ['fancy', 'Night', ICON.moon]].map(function (t) {
+      return h('button', { class: 'theme-btn ico' + (t[0] === root.dataset.theme ? ' active' : ''), 'data-theme': t[0], 'aria-label': t[1] + ' theme', 'aria-pressed': String(t[0] === root.dataset.theme), onclick: function () {
+        root.dataset.theme = t[0]; setLS('tws_theme', t[0]); sw.querySelectorAll('.theme-btn').forEach(function (b) { var on = b.dataset.theme === t[0]; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); }); } }, svg(t[2]), h('span', { class: 'tl', text: t[1] }));
     }));
     var cartBtn = h('button', { class: 'cart-btn', id: 'openCartBtn', 'aria-label': 'Open cart', onclick: openCart }, svg(ICON.cart(19)));
     badge = h('span', { class: 'cart-badge', id: 'cartCountBadge', text: '0' }); cartBtn.appendChild(badge);
-    var logo = function (n) { return h('div', { class: 'brand-logo' }, svg(ICON.logo(n))); };
+    var logo = function (n) { return h('div', { class: 'brand-logo' }, logoImg(n)); };
     var header = h('header', { class: 'navbar' }, h('div', { class: 'container nav-wrap' },
-      h('a', { class: 'brand', href: '/' }, logo(28), h('span', { text: 'TraderWorkStation' })),
+      h('a', { class: 'brand', href: '/', 'aria-label': 'TraderWorkStation home' }, logo(44), h('span', { text: 'TraderWorkStation' })),
       h('nav', {}, h('ul', { class: 'nav-links' }, nav.map(function (n) { return h('li', {}, h('a', { href: n[0], text: n[1], 'aria-current': path === n[0] ? 'page' : null })); }))),
       h('div', { class: 'nav-actions' }, sw, cartBtn)));
     var main = document.querySelector('main'); document.body.insertBefore(header, main || document.body.firstChild);
+    // live now: pulsing dot in the menu and a slim banner on every page except the Live page (it also works on phones, where the menu is hidden)
+    (function () {
+      var st = document.createElement('style');
+      st.textContent = '.nav-links a.is-live:after{content:"";display:inline-block;width:8px;height:8px;margin-left:6px;border-radius:50%;background:var(--danger);animation:twslive 1.4s ease-in-out infinite;vertical-align:middle}@keyframes twslive{50%{opacity:.3}}.live-now{display:flex;justify-content:center;align-items:center;gap:10px;padding:9px 16px;background:rgba(239,68,68,.12);border-bottom:1px solid rgba(239,68,68,.4);color:var(--text-main);font-weight:700;font-size:.92rem;text-align:center}.live-now b{color:var(--danger);letter-spacing:.06em}@media (prefers-reduced-motion:reduce){.nav-links a.is-live:after{animation:none}}@media (min-width:769px) and (max-width:1100px){.nav-links{gap:12px!important;margin:0 4px!important}.nav-links a{font-size:.78rem}}@media (min-width:769px) and (max-width:1000px){.navbar .brand > span:not(.brand-logo){display:none}.nav-links{gap:10px!important;margin:0 2px!important}}';
+      document.head.appendChild(st);
+      fetch('/api/live/status', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+        if (!d || d.status !== 'live') return;
+        var a = header.querySelector('.nav-links a[href="/live.html"]'); if (a) a.classList.add('is-live');
+        if (location.pathname === '/live.html') return;
+        header.insertAdjacentElement('afterend', h('a', { class: 'live-now', href: '/live.html', 'aria-label': 'A live session is on now. Watch it.' }, h('b', { text: '● LIVE NOW' }), h('span', { text: 'Watch the session →' })));
+      }).catch(function () {});
+    })();
     // market ticker bar removed (to bring it back, restore: document.body.insertBefore(buildTicker(), main || header.nextSibling);)
     document.body.insertBefore(h('a', { href: '#main', style: 'position:absolute;left:-999px', onfocus: function (e) { e.target.style.left = '10px'; }, text: 'Skip to content' }), header);
     if (main) main.id = main.id || 'main';
 
+    // Twitter / X link. The icon is a file you supply: public/twitter.svg (or twitter.png). If neither exists, a plain "Twitter" label shows instead.
+    var sx = document.createElement('style');
+    sx.textContent = '.social-x{display:inline-flex;align-items:center;justify-content:center;min-width:40px;height:40px;border-radius:999px;border:1px solid rgba(148,163,184,.4);color:#cbd5e1;font-size:13px;font-weight:600;text-decoration:none;transition:color .2s,border-color .2s,background .2s}.social-x:hover,.social-x:focus-visible{color:#fff;border-color:#fff;background:rgba(255,255,255,.1)}.social-x img{width:18px;height:18px;display:block;filter:brightness(0) invert(1);opacity:.85}.social-x:hover img,.social-x:focus-visible img{opacity:1}.social-x.txt{padding:0 16px}';
+    document.head.appendChild(sx);
+    function socialLink() {
+      var a = h('a', { class: 'social-x', href: 'https://x.com/TRDR_WrkStation', target: '_blank', rel: 'noopener noreferrer me', 'aria-label': 'Trader WorkStation on Twitter, opens in a new tab', title: 'Follow us on Twitter' });
+      var srcs = ['/twitter.svg', '/twitter.png'], img = document.createElement('img');
+      img.alt = ''; img.width = 18; img.height = 18; img.decoding = 'async';
+      img.addEventListener('error', function () {
+        if (srcs.length) { img.src = srcs.shift(); return; }
+        img.remove(); a.classList.add('txt'); a.appendChild(document.createTextNode('Twitter'));
+      });
+      img.src = srcs.shift(); a.appendChild(img);
+      return a;
+    }
     function col(t, l) { return h('div', { class: 'footer-col' }, h('h5', { text: t }), h('ul', {}, l.map(function (x) { return h('li', {}, h('a', { href: x[0], text: x[1] })); }))); }
     document.body.appendChild(h('footer', { class: 'footer' }, h('div', { class: 'container' }, h('div', { class: 'footer-grid' },
-      h('div', { class: 'footer-brand' }, h('a', { class: 'brand', href: '/' }, logo(24), h('span', { text: 'TraderWorkStation' })),
-        h('p', { class: 'footer-tagline' }, 'Professional trading resources with a ', h('span', { class: 'refund-days', text: '14' }), '-day guarantee. Educational use only.')),
-      col('Platform', [['/products', 'Products'], ['/#live', 'Live Sessions'], ['/blog', 'Blog'], ['/activate.html', 'Activate indicator'], ['/reviews.html', 'Reviews'], ['/find-orders.html', 'Find my orders']]),
+      h('div', { class: 'footer-brand' }, h('a', { class: 'brand', href: '/', 'aria-label': 'TraderWorkStation home' }, logo(36), h('span', { text: 'TraderWorkStation' })),
+        h('p', { class: 'footer-tagline' }, 'Professional trading resources with a ', h('span', { class: 'refund-days', text: '14' }), '-day guarantee. Educational use only.'),
+        socialLink()),
+      col('Platform', [['/products', 'Products'], ['/live.html', 'Live Sessions'], ['/blog', 'Blog'], ['/dashboard.html', 'My dashboard'], ['/activate.html', 'Activate indicator'], ['/reviews.html', 'Reviews'], ['/find-orders.html', 'Find my orders']]),
       col('Company', [['/about.html', 'About'], ['/contact.html', 'Contact'], ['/faq.html', 'FAQ']]),
       col('Legal', [['/privacy.html', 'Privacy Policy'], ['/terms.html', 'Terms of Service'], ['/refund-policy.html', 'Refund Policy'], ['/risk-disclosure.html', 'Risk Disclosure']])),
-      h('div', { class: 'footer-bottom' }, h('div', { text: '© 2026 Trader WorkStation. All rights reserved.' }), h('div', {}, h('div', { text: 'Trading involves substantial risk of loss. Educational use only, not financial advice.' }), h('div', { id: 'marketNote', style: 'margin-top:6px;opacity:.8' }))))));
+      h('div', { class: 'footer-bottom' }, h('div', { text: '© 2026 Trader WorkStation. All rights reserved.' }), h('div', {}, h('div', { text: 'Trading involves substantial risk of loss. Educational use only, not financial advice.' }))))));
 
     overlay = h('div', { class: 'cart-overlay', id: 'cartOverlay', onclick: closeCart });
     list = h('ul', { class: 'cart-items-list', id: 'cartItemsList' }); totals = h('div');

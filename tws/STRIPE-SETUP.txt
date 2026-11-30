@@ -27,6 +27,8 @@ CONNECTING STRIPE TO THE TRADER WORKSTATION WEBSITE
    - On the live site: Stripe Dashboard > Developers > Webhooks > Add endpoint.
          URL:     https://YOUR-DOMAIN/api/webhook
          Events:  checkout.session.completed, checkout.session.async_payment_succeeded, charge.refunded
+                  product.created, product.updated, product.deleted, price.created, price.updated, price.deleted
+                  (the product and price events make a change in Stripe show on the website within seconds; see section 9)
      Copy that endpoint's signing secret into .env as STRIPE_WEBHOOK_SECRET and restart.
      Test mode and live mode have different webhooks and different secrets.
 
@@ -55,7 +57,74 @@ CONNECTING STRIPE TO THE TRADER WORKSTATION WEBSITE
    - If unsure, ask Stripe support before launch: https://stripe.com/contact
    - Stripe may change this list. Read it yourself: https://stripe.com/legal/restricted-businesses
 
-7. IF SOMETHING GOES WRONG
+7. QUICK CHECK (do this first when Stripe "is not connecting")
+   In the project folder run:   node stripe-check.js
+   It says in plain words whether the key works, whether the account can take payments, whether a customer checkout can start,
+   and whether BASE_URL / the webhook are right. It never charges anyone and never prints your keys.
+   When the site starts (npm start) it also prints "Stripe check: connected ..." or the reason it is not. Admin > Stripe shows the
+   same, plus the reason of the last failed customer checkout.
+
+   Only STRIPE_SECRET_KEY (sk_live_...) is used by this site. A publishable key (pk_...) is not needed. A line whose NAME has a space
+   (for example "STRIPE_PUBLISHABLE KEY=...") is silently ignored. The server now warns about such lines when it starts.
+
+8. STRIPE ACCOUNT IN INDIA (selling in USD to customers abroad)
+   - Stripe India only supports registered businesses (sole proprietorship, LLP or company), not individuals, for international payments.
+   - Dashboard > Settings: turn on "I am exporting to customers located outside India", add the Importer-Exporter Code (IEC) if Stripe asks,
+     and choose a transaction purpose code. Without export enabled, USD payments from foreign cards fail in live mode.
+   - Every international payment needs: the customer's name, a billing address with a 2-letter country code, and a description. Cards issued in India cannot be used.
+   - In .env add   STRIPE_INDIA_EXPORT=1   and restart. The site then always sends a description and Stripe's page asks for the billing address.
+   - Stripe's page: https://docs.stripe.com/india-accept-international-payments
+   - If not in India: leave STRIPE_INDIA_EXPORT out. (The description is sent either way; it only helps you read the Stripe dashboard.)
+
+9. MANAGING PRODUCTS IN STRIPE (name, description, price, image)
+   Stripe is the place where you change a product. The website reads it from Stripe and shows it on the shop, the product page
+   and Stripe's own checkout page. You do not edit products.json or any code to change a product.
+
+   ONE-TIME SETUP (copies your 8 current products into Stripe):
+     node stripe-import-products.js --dry-run     (shows what it will create, changes nothing)
+     node stripe-import-products.js               (creates them in the Stripe account of the key in .env)
+   Then restart the site, or open Admin > Stripe > "Products on your website" > "Sync now". Add each cover image in Stripe
+   (Product catalogue > the product > Images). Safe to run again: products already in Stripe are skipped.
+
+   WHAT YOU CHANGE IN STRIPE (Dashboard > Product catalogue > the product)
+     Name                      -> product name everywhere
+     Description               -> description on the shop card, product page and Stripe checkout (keep it to 1-3 sentences)
+     Image                     -> cover picture
+     Default price             -> the price. It must be ONE-TIME, in USD, a fixed amount, at least $0.50.
+                                  To change a price: edit it (or add a new price) and make it the DEFAULT price.
+     Marketing features        -> the bullet list "what is inside"
+     Archive                   -> hides the product from the website. Archive, never delete a product that has been sold.
+     Metadata (Product > Additional options > Metadata), all optional:
+        slug          the website's product id (the link /p/slug and the download file name). Do NOT change it once sold.
+                      If you leave it empty a slug is made from the name once and remembered, so renaming is safe.
+        category      shown filter name, for example Strategy
+        tagline       the one-line summary (if empty, the first sentence of the description is used)
+        format        PDF, XLSX ... (default PDF)
+        alias         an alternative short link name
+        tradestation  true  = TradeStation indicator: the Customer ID + approval + licence flow applies
+
+   ADDING A NEW PRODUCT
+     1. Stripe > Add product: name, description, image, a one-time USD price (and marketing features / metadata if you like).
+     2. Wait up to 5 minutes, or press "Sync now" in Admin > Stripe. It appears in the shop.
+     3. Upload the file the customer downloads to the downloads folder as   SLUG.pdf   (or .zip). The SLUG is shown in Admin > Stripe
+        under the product name (/p/SLUG). Admin shows "Not uploaded" until the file is there.
+
+   HOW FAST? With the webhook events of section 3 the website updates within seconds, otherwise within 5 minutes
+   (CATALOG_SYNC_SECONDS in .env changes that), or immediately with "Sync now".
+
+   WHAT STAYS THE SAME: your discount codes (they are applied on top of the Stripe price), Customer ID approval, licences,
+   refunds, order history. Past orders keep the name and price they were bought with.
+
+   SAFETY NETS
+     - If Stripe cannot be reached, the website keeps the last list it got from Stripe (also after a restart).
+     - If your Stripe account has no products yet, the website uses products.json. If everything were archived, the shop is never left empty.
+     - A product whose price is not usable (EUR, recurring, no default price) is not shown, or keeps its products.json price;
+       Admin > Stripe lists the reason.
+     - To switch the whole feature off: STRIPE_CATALOG=off in .env (the website then uses products.json only).
+     - If you use a restricted key it also needs read access to "Products" and "Prices".
+
+10. IF SOMETHING GOES WRONG
+   - Run  node stripe-check.js  first. It points at the problem.
    - "Invalid API Key": the key in .env is wrong, has spaces, or you did not restart.
    - Checkout does not open: look at the terminal for a line starting "checkout failed". Test and live keys must not be mixed.
    - Order stays "Confirming your payment": reload the order page; open Admin; set up the webhook (step 3).

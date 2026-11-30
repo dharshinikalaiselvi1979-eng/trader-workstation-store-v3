@@ -67,7 +67,7 @@ html[data-theme="simple"] {
   --border-light: #cbd5e1;
   --text-main: #0f172a;
   --text-muted: #475569;
-  --text-dim: #94a3b8;
+  --text-dim: #64748b;
   --glass: rgba(255,255,255,0.96);
   --glass-border: rgba(203,213,225,0.85);
   --header-bg: rgba(255,255,255,0.96);
@@ -543,11 +543,12 @@ html[data-theme="pro"] .footer { background: #0a0d16; }
 .cart-drawer {
   position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100%);
   background: var(--card-bg); border-left: 1px solid var(--border-light);
-  box-shadow: -10px 0 40px rgba(0,0,0,0.3); z-index: 201;
-  transform: translateX(100%); transition: transform .3s cubic-bezier(0.16,1,0.3,1);
+  box-shadow: none; z-index: 201;
+  transform: translateX(100%); transition: transform .3s cubic-bezier(0.16,1,0.3,1), box-shadow .3s ease;
   display: flex; flex-direction: column; padding: 24px;
 }
-.cart-drawer.open { transform: translateX(0); }
+.cart-drawer:not(.open) { box-shadow: none; }
+.cart-drawer.open { transform: translateX(0); box-shadow: -10px 0 40px rgba(0,0,0,0.3); }
 .cart-header {
   display: flex; justify-content: space-between; align-items: center;
   padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 4px;
@@ -714,7 +715,9 @@ html[data-theme="pro"] .footer { background: #0a0d16; }
 .idform .safe{margin:16px 0 8px;font-size:.88rem;color:var(--text-muted)}
 .tsfaq summary{cursor:pointer;font-weight:600;font-size:.9rem;color:var(--primary)}
 .tsfaq p{margin-top:8px}
-@media (min-width:769px) and (max-width:1100px){.nav-links{gap:16px}.nav-links a{font-size:.85rem}}
+@media (min-width:769px) and (max-width:1100px){.nav-links{gap:10px;margin:0 8px}.nav-links a{font-size:.8rem}.theme-btn.ico .tl{display:none}.theme-btn.ico{padding:7px 11px}.nav-actions{gap:8px}}
+.acct-btn{white-space:nowrap}
+@media (max-width:560px){.nav-actions{gap:8px}.acct-btn{padding:7px 12px;font-size:.84rem}.navbar .brand{font-size:1rem}.theme-btn.ico{padding:6px 9px}}
 
 /* reviews page */
 .rv-sum{display:flex;gap:32px;align-items:center;flex-wrap:wrap}
@@ -725,3 +728,132 @@ html[data-theme="pro"] .footer { background: #0a0d16; }
 .rv-item{padding:18px 0;border-bottom:1px solid var(--border)}.rv-top,.rv-line{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.rv-line{margin:4px 0 8px}
 .rv-badge{font-size:.72rem;font-weight:700;color:var(--success);border:1px solid var(--success);border-radius:99px;padding:1px 8px}
 .rv-pick{display:flex;gap:4px;margin:6px 0 14px}.rv-star{background:none;border:0;cursor:pointer;font-size:2rem;line-height:1;color:var(--border-light);padding:0 2px}.rv-star.on{color:#f59e0b}
+
+/* Day (sun) / Night (moon) switch */
+.theme-btn.ico{display:inline-flex;align-items:center;gap:7px;padding:6px 14px}
+.theme-btn.ico svg{flex:none}
+.theme-btn.ico[data-theme="simple"] svg{color:#f59e0b}
+html[data-theme="fancy"] .theme-btn.ico[data-theme="fancy"] svg{color:#fff}
+@media (max-width:640px){.theme-btn.ico .tl{display:none}.theme-btn.ico{padding:7px 11px}}
+
+/* customer dashboard */
+.dash-guest{display:flex;gap:20px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:18px}
+.dash-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin-bottom:18px}
+.dash-stat{background:var(--card-bg);border:1px solid var(--card-border);border-radius:16px;padding:16px 18px}
+.dash-stat .k{color:var(--text-muted);font-size:.82rem;font-weight:600}.dash-stat .v{font-size:1.8rem;font-weight:800;margin-top:2px}
+.dash-stat.hot{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary-light)}
+.dash-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+.dash-act{display:flex;flex-direction:column;gap:4px;background:var(--card-bg);border:1px solid var(--card-border);border-radius:16px;padding:16px 18px;color:var(--text-main);text-decoration:none;transition:border-color .15s,transform .15s}
+.dash-act:hover{border-color:var(--primary);transform:translateY(-2px)}.dash-act span{color:var(--text-muted);font-size:.85rem}
+.dash-h{font-size:1.3rem;margin:30px 0 14px}
+.dash-order{margin-bottom:16px}.dash-oh{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
+.dash-or{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.dash-chip{font-size:.78rem;font-weight:700;border-radius:99px;padding:4px 12px;border:1px solid var(--border-light);color:var(--text-muted)}
+.dash-chip.hot{color:var(--amber);border-color:var(--amber)}.dash-chip.ok{color:var(--success);border-color:var(--success)}
+.dash-order .tsbox{margin:14px 0 0}
+@media (max-width:440px){.navbar .brand > span:not(.brand-logo){display:none}}
+
+/* =====================================================================
+   READABILITY + SPACING POLISH  (typography and spacing only, design unchanged)
+   Remove this whole block to go back to the old look.
+   ===================================================================== */
+/* 1) Word spacing: Plus Jakarta Sans has narrow word gaps, so words looked glued together */
+body{word-spacing:.08em;letter-spacing:.003em;line-height:1.7;text-rendering:optimizeLegibility;font-kerning:normal}
+input,textarea,select,button{word-spacing:.06em;letter-spacing:normal}
+h1,h2,h3,h4,.hero-title,.section-title,.confidence-title,.page-top h1,.article h1{word-spacing:.1em}
+.hero-title{letter-spacing:-.02em;line-height:1.1}
+.page-top h1,.article h1{letter-spacing:-.025em;line-height:1.14}
+.section-title,.confidence-title{letter-spacing:-.018em;line-height:1.16}
+.hero-desc,.lead{line-height:1.75;word-spacing:.1em}
+.hero-desc{max-width:540px}
+.prose p,.article p,.faq p,.prose li,.hero-desc{line-height:1.8}
+.footer-tagline,.note{line-height:1.7}
+/* 2) The small stats line in the hero chart card ran together */
+.chart-meta-row{display:grid;grid-template-columns:repeat(3,auto);justify-content:space-between;gap:8px 12px;margin:12px 0 6px}
+.chart-meta-row span{display:flex;flex-direction:column;gap:2px;font-size:.76rem;color:var(--text-muted);line-height:1.35}
+.chart-meta-row strong{color:var(--text-main);font-weight:700;font-size:.98rem}
+/* 3) Header: room between the logo, the menu and the buttons */
+.nav-wrap{gap:28px}
+.navbar .container.nav-wrap{max-width:1440px}
+.brand{flex-shrink:0;white-space:nowrap}
+.nav-links{gap:26px;margin:0 auto}
+.nav-links a{white-space:nowrap;padding:6px 0}
+.nav-actions{flex-shrink:0}
+@media (min-width:1101px) and (max-width:1219px){.nav-links{gap:16px}.nav-links a{font-size:.88rem}.theme-btn.ico .tl{display:none}.theme-btn.ico{padding:7px 12px}.nav-wrap{gap:18px}}
+/* 4) Small usability helpers */
+html{scroll-padding-top:84px}
+a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--primary)!important;outline-offset:3px!important}
+
+/* Phone padding to prevent floating 'Ask us' assistant button from covering bottom content (Task 1b) */
+@media (max-width:700px){
+  .footer{padding-bottom:100px!important}
+  main{padding-bottom:24px}
+}
+
+/* Product screenshot gallery (Task 2a) */
+.gallery-container{display:flex;flex-direction:column;gap:12px;margin-bottom:6px}
+.gallery-main{border-radius:20px;overflow:hidden;border:1px solid var(--card-border);background:var(--card-bg);position:relative;touch-action:pan-y}
+.gallery-main-img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block;transition:opacity .2s ease}
+.gallery-thumbs{display:flex;gap:10px;overflow-x:auto;padding:4px 2px;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
+.gallery-thumb{flex:0 0 76px;height:50px;border-radius:8px;overflow:hidden;border:2px solid transparent;background:var(--bg-alt);padding:0;cursor:pointer;opacity:.65;transition:border-color .2s,opacity .2s}
+.gallery-thumb:hover,.gallery-thumb.active{opacity:1;border-color:var(--primary)}
+.gallery-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+
+/* Trust line & TradeStation note (Task 2b, 2d) */
+.trust-line{font-size:.83rem;color:var(--text-muted);line-height:1.5;margin:10px 0 6px}
+.ts-note{font-size:.84rem;color:var(--text-muted);margin:6px 0 10px}
+
+/* Sticky bottom bar on phones (Task 2c) */
+.product-sticky-bar{display:none}
+@media (max-width:700px){
+  .product-sticky-bar.visible{
+    display:flex;position:fixed;left:0;right:0;bottom:0;height:64px;
+    background:var(--header-bg);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+    border-top:1px solid var(--border-light);box-shadow:0 -4px 20px rgba(0,0,0,.2);
+    z-index:65;align-items:center;justify-content:space-between;padding:0 16px;
+  }
+  body.cart-open .product-sticky-bar,
+  .cart-drawer.open ~ * .product-sticky-bar{display:none!important}
+}
+.sticky-bar-info{display:flex;flex-direction:column;overflow:hidden;padding-right:12px}
+.sticky-bar-price{font-weight:800;font-size:1.15rem;color:var(--text-main);line-height:1.2}
+.sticky-bar-name{font-size:.76rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px}
+
+/* Order progress tracker & status box (Task 3a, 3b) */
+.steps li.now{color:var(--text-main);font-weight:700}
+.steps li.now .dot{background:var(--primary);border-color:var(--primary);color:#fff;box-shadow:0 0 0 4px var(--primary-light)}
+.steps li.now .lbl::after{content:" (Current step)";font-size:.76rem;font-weight:600;color:var(--primary);margin-left:6px}
+.tracker-status-box{background:var(--bg-alt);border:1px solid var(--border-light);border-radius:16px;padding:16px 18px;margin:16px 0 14px}
+.tracker-status-title{font-size:.95rem;font-weight:700;color:var(--text-main);display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.tracker-status-title .dot{width:8px;height:8px;border-radius:50%;background:var(--primary);display:inline-block}
+.tracker-status-desc{font-size:.88rem;color:var(--text-muted);line-height:1.5;margin:0 0 12px}
+.tracker-action-btn{margin-top:6px}
+
+/* Friendly empty states (Task 3c) */
+.empty-state{display:flex;flex-direction:column;align-items:flex-start;gap:12px;background:var(--card-bg);border:1px solid var(--card-border);border-radius:16px;padding:24px;margin:14px 0}
+.empty-desc{color:var(--text-muted);font-size:.95rem;line-height:1.55;margin:0 0 4px}
+
+/* Form loading & error states (Task 3d) */
+.msg.bad{color:var(--danger);background:rgba(239,68,68,.08);border:1px solid rgba(239,68,68,.25);border-radius:var(--radius-btn);padding:10px 14px;display:block}
+.msg.ok{color:var(--success);background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.25);border-radius:var(--radius-btn);padding:10px 14px;display:block}
+button:disabled,input:disabled{opacity:.6;cursor:not-allowed}
+
+
+/* ============ TWS logo (header, footer, sign-in, landing hero) ============ */
+/* The artwork is your picture with a see-through black, so on the dark Night theme it floats on the page with its glow.
+   The Day theme is light, so there it sits on its own black badge. Each size has its own sharp file (no blurry squashing). */
+.brand-logo-img{display:block;height:48px;width:auto;transition:filter .25s ease,transform .25s ease;filter:drop-shadow(0 0 8px rgba(59,130,246,.38))}
+.navbar .brand{gap:10px}
+.navbar .brand:hover .brand-logo-img{filter:drop-shadow(0 0 14px rgba(96,165,250,.8));transform:scale(1.04)}
+.footer .brand-logo-img{height:40px}
+.auth-card .brand-logo-img{height:76px}
+.hero-inner{padding-top:44px}
+.hero-logo{display:block;width:clamp(220px,18vw,300px);height:auto;margin:0 0 6px -8px;filter:drop-shadow(0 0 26px rgba(37,99,235,.5));animation:logoIn .7s ease-out both,logoGlow 5s ease-in-out .7s infinite}
+@keyframes logoIn{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes logoGlow{0%,100%{filter:drop-shadow(0 0 22px rgba(37,99,235,.42))}50%{filter:drop-shadow(0 0 38px rgba(56,189,248,.62))}}
+@media (prefers-reduced-motion:reduce){.hero-logo{animation:none}.brand-logo-img{transition:none}}
+html[data-theme="simple"] .brand-logo-img{background:transparent;border:none;padding:0;box-shadow:none;filter:drop-shadow(0 2px 6px rgba(15,23,42,.35)) drop-shadow(0 0 10px rgba(37,99,235,.25))}
+html[data-theme="simple"] .navbar .brand:hover .brand-logo-img{filter:drop-shadow(0 2px 10px rgba(15,23,42,.45)) drop-shadow(0 0 16px rgba(37,99,235,.5));transform:scale(1.04)}
+html[data-theme="simple"] .hero-logo{background:transparent;border:none;padding:0;box-shadow:none;width:clamp(200px,22vw,290px);max-width:90vw;margin:0 0 14px 0;filter:drop-shadow(0 4px 14px rgba(15,23,42,.4)) drop-shadow(0 0 24px rgba(37,99,235,.3));animation:logoIn .7s ease-out both}
+html[data-theme="simple"] .footer .brand-logo-img{background:none;border-radius:0;padding:0;box-shadow:none;filter:drop-shadow(0 2px 6px rgba(15,23,42,.35)) drop-shadow(0 0 10px rgba(37,99,235,.25))}
+@media (max-width:700px){.hero-inner{padding-top:28px}.hero-logo{width:clamp(160px,46vw,220px)}html[data-theme="simple"] .hero-logo{width:clamp(160px,46vw,220px)}.brand-logo-img{height:38px}}

@@ -1,0 +1,99 @@
+// Turns Stripe Products into the product list the website uses.
+// Pure functions only (no network, no files), so they are easy to test.
+//
+// Rules in one place:
+//  - A product is matched to the website by its "slug" (Stripe metadata key `slug`). The slug is the website's product id:
+//    it names the download file and is stored on every order, so it must never change. If a Stripe product has no slug
+//    yet, one is made from its name ONCE and remembered (slugMap), so renaming the product later does not change it.
+//  - Stripe wins for: name, description, price, image, feature list, category, tagline, format, alias, TradeStation flag.
+//    Anything Stripe does not have falls back to the website's own products.json.
+//  - Archived in Stripe  -> the product disappears from the shop.
+//  - Only in products.json (never put in Stripe) -> stays in the shop unchanged.
+//  - Only in Stripe -> appears in the shop with sensible defaults.
+//  - Prices must be ONE-TIME, USD, fixed amount, at least $0.50. Anything else is skipped with a clear note.
+
+const slugify = s => String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
+const truthy = v => /^(1|true|yes|on)$/i.test(String(v == null ? '' : v).trim());
+const firstSentence = t => { const s = String(t || '').trim().replace(/\s+/g, ' '); const m = s.match(/^(.{20,140}?[.!?])(\s|$)/); return (m ? m[1] : s.slice(0, 120)).trim(); };
+const pickImage = slug => '/images/guide-' + ([...slug].reduce((a, c) => a + c.charCodeAt(0), 0) % 4 + 1) + '.jpg';
+
+// Keep only what we need from a Stripe product (this is also what is cached on disk).
+function slim(sp) {
+  const dp = sp.default_price && typeof sp.default_price === 'object' ? sp.default_price : null;
+  return {
+    id: sp.id, active: sp.active !== false, name: String(sp.name || '').trim(), description: String(sp.description || '').trim(),
+    image: (sp.images && sp.images[0]) || '', metadata: sp.metadata || {}, created: sp.created || 0,
+    features: (sp.marketing_features || []).map(f => String((f && f.name) || '').trim()).filter(Boolean),
+    price: dp ? { currency: String(dp.currency || '').toLowerCase(), amount: dp.unit_amount, type: dp.type || 'one_time', active: dp.active !== false, custom: !!dp.custom_unit_amount, tiered: dp.billing_scheme === 'tiered' } : null
+  };
+}
+
+// Why a Stripe price cannot be used (or '' when it is fine).
+function priceProblem(pr) {
+  if (!pr) return 'has no default price. In Stripe open the product and set a default price';
+  if (pr.type !== 'one_time') return 'has a recurring price. The shop only sells one-time prices';
+  if (pr.currency !== 'usd') return 'is priced in ' + (pr.currency || '?').toUpperCase() + '. The shop sells in USD';
+  if (pr.custom || pr.tiered || !Number.isInteger(pr.amount)) return 'has a customer-chosen or tiered price. Use a fixed price';
+  if (pr.amount < 50) return 'costs less than $0.50, which Stripe does not allow';
+  return '';
+}
+
+// base: products.json list. list: slim Stripe products. slugMap: { prod_xxx: slug } remembered from earlier syncs.
+function build(base, list, slugMap) {
+  slugMap = slugMap || {};
+  const issues = [], slugAdds = {}, items = [], localById = new Map(base.map(p => [p.id, p]));
+  const taken = new Set(), claimed = new Set(), hide = new Set(), out = new Map();
+  const slugOf = sp => slugify((sp.metadata || {}).slug) || slugMap[sp.id] || '';
+  const uniq = (want, sp) => { let s = want, n = 2; while (taken.has(s)) s = want + '-' + n++; return s; };
+
+  // active products first, so a re-created product beats an archived one that has the same slug
+  const active = list.filter(sp => sp.active).sort((a, b) => (a.created || 0) - (b.created || 0));
+  const archived = list.filter(sp => !sp.active);
+  // explicit or remembered slugs are reserved before any new slug is invented
+  const slugs = new Map();
+  active.forEach(sp => { const s = slugOf(sp); if (s && !taken.has(s)) { taken.add(s); slugs.set(sp.id, s); } });
+  active.forEach(sp => { if (slugs.has(sp.id)) return; const s = uniq(slugify(sp.name) || sp.id.toLowerCase(), sp); taken.add(s); slugs.set(sp.id, s); });
+
+  for (const sp of active) {
+    const slug = slugs.get(sp.id), md = sp.metadata || {}, loc = localById.get(slug) || null, label = sp.name || sp.id;
+    if (slugMap[sp.id] !== slug) slugAdds[sp.id] = slug;
+    const prob = priceProblem(sp.price);
+    let price;
+    if (!prob) price = sp.price.amount / 100;
+    else if (loc) { price = loc.price; issues.push({ level: 'warn', product: label, text: 'Stripe price ignored: the product ' + prob + '. The shop keeps showing $' + Number(loc.price).toFixed(2) + ' from products.json.' }); }
+    else { issues.push({ level: 'warn', product: label, text: 'Not shown on the website: the product ' + prob + '.' }); continue; }
+    if (!sp.name && !(loc && loc.name)) { issues.push({ level: 'warn', product: sp.id, text: 'Not shown: the product has no name.' }); continue; }
+    const desc = sp.description || (loc && loc.description) || md.tagline || '';
+    const p = Object.assign({}, loc || {}, {
+      id: slug,
+      alias: md.alias ? slugify(md.alias) : ((loc && loc.alias) || ''),
+      name: sp.name || loc.name,
+      tagline: md.tagline || (loc && loc.tagline) || firstSentence(desc),
+      description: desc,
+      category: md.category || (loc && loc.category) || 'General',
+      price,
+      format: md.format || (loc && loc.format) || 'PDF',
+      features: sp.features.length ? sp.features : ((loc && loc.features) || []),
+      image: sp.image || (loc && loc.image) || pickImage(slug),
+      stripe_id: sp.id
+    });
+    if (md.tradestation != null && md.tradestation !== '') { if (truthy(md.tradestation)) p.tradestation = true; else delete p.tradestation; }
+    if (!desc) issues.push({ level: 'info', product: p.name, text: 'No description yet. Add one in Stripe (Product > Description).' });
+    if (!sp.image && !(loc && loc.image)) issues.push({ level: 'info', product: p.name, text: 'No image yet. Add one in Stripe (Product > Images); a placeholder is shown meanwhile.' });
+    out.set(slug, p); claimed.add(slug); items.push({ id: slug, source: 'stripe' });
+  }
+  for (const sp of archived) { const s = slugOf(sp) || slugMap[sp.id] || slugify(sp.name); if (s && !claimed.has(s) && localById.has(s)) hide.add(s); }
+
+  // keep the website's own order first, then products that exist only in Stripe (oldest first)
+  const products = [];
+  for (const lp of base) {
+    if (out.has(lp.id)) { products.push(out.get(lp.id)); out.delete(lp.id); }
+    else if (hide.has(lp.id)) issues.push({ level: 'info', product: lp.name, text: 'Archived in Stripe, so it is hidden from the website.' });
+    else { products.push(lp); items.push({ id: lp.id, source: 'site file' }); }
+  }
+  out.forEach(p => products.push(p));
+  const src = new Map(items.map(i => [i.id, i.source]));
+  return { products, issues, slugAdds, items: products.map(p => ({ id: p.id, name: p.name, price: p.price, alias: p.alias || '', source: src.get(p.id) || 'stripe', stripe_id: p.stripe_id || '', tradestation: !!p.tradestation })) };
+}
+
+module.exports = { slim, build, priceProblem, slugify };

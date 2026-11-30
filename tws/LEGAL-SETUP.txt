@@ -1,0 +1,61 @@
+TEXAS LEGAL PAGES: SETUP (5 minutes)
+====================================
+
+1) COPY THESE 9 FILES into your website's  public  folder (replace the old ones):
+     legal.js          (NEW file)
+     rocket.js         (footer fix: the "Market prices... Data: Binance" line is gone for good)
+     about.html   faq.html   contact.html
+     privacy.html   terms.html   refund-policy.html   risk-disclosure.html
+
+2) OPEN  public/legal.js  and fill the few lines at the top. This is the ONLY place you edit:
+     address    your mailing address in Texas (legal notices are sent here)
+     county     the Texas county for court venue (name only, e.g. Harris)
+     email      your support / privacy-request email
+     hosting    where your Contabo server is (e.g. "a United States data center (St. Louis, Missouri)")
+     effective  today's date; change it every time you edit the legal pages
+   businessName is set to "TraderWorkstation LLC" (taken from your Stripe checkout). Change it if the
+   exact legal name is different.
+
+3) Refresh the browser with Ctrl+F5. Anything still shown with a yellow highlight is not filled in yet.
+   Before you go live, no yellow should be left on any page.
+
+4) Have a Texas attorney read the 7 pages once before launch (see "Questions for your attorney" below).
+   These pages are a strong starting draft, not legal advice.
+
+
+CONTABO: WHAT TO DO ON THE SERVER (the pages promise some of this)
+------------------------------------------------------------------
+ - Choose a UNITED STATES region (St. Louis = central, or New York / Seattle). It keeps customer data in
+   the US and is closest to US markets. Put the same location in legal.js ("hosting").
+ - Use HTTPS: put Caddy or nginx in front of the app (free certificate from Let's Encrypt).
+   In .env set  BASE_URL=https://YOUR-DOMAIN  (never http://localhost).
+ - Stripe live webhook:  https://YOUR-DOMAIN/api/webhook   (put its whsec_ secret in .env).
+ - Google sign-in: add https://YOUR-DOMAIN to the allowed origins in Google Cloud.
+ - Firewall: allow only ports 22 (SSH), 80 and 443. Keep port 3000 closed to the internet.
+ - Keep the app running with pm2 (or systemd) so it restarts after a reboot.
+ - Backups: turn on Contabo's backup/snapshot service and copy data/store.json off the server regularly.
+   (The privacy page says records are kept 7 years, so do not lose them.)
+ - Protect .env:  chmod 600 .env  and never upload it anywhere.
+ - Update the server regularly (apt update && apt upgrade).
+
+
+THE PAGES SAY SOME THINGS YOU MUST ACTUALLY DO
+----------------------------------------------
+ - You do not sell data and do not run ads/analytics trackers. (If you add Google Analytics or a Facebook pixel later,
+   update privacy.html first.)
+ - You answer privacy requests within 45 days and appeals within 60 days.
+ - You never remove a customer review just because it is negative, and you never pay for reviews.
+ - You never ask customers for TradeStation passwords.
+ - Retention periods in the Privacy Policy section 7 (7 years / 3 years / 12 months) are suggested defaults. Change the
+   text if you want different ones, but keep what the page says.
+
+
+QUESTIONS FOR YOUR ATTORNEY
+---------------------------
+ - Are you a Texas LLC, and is the name in legal.js exactly right?
+ - Do you need to register or hold any licence (SEC, CFTC/NFA, Texas State Securities Board) given what you publish?
+   The pages say you are an education/tools publisher, not an adviser, broker or CTA. Confirm that is true.
+ - Texas sales and use tax on downloadable software and guides (the Comptroller treats computer programs as taxable;
+   the pages say "where the law requires us to collect tax"). Confirm what you must collect.
+ - Do you want an arbitration clause, a jury-trial waiver or a class-action waiver? None is included.
+ - Texas DTPA: the pages do NOT try to waive it (a website cannot validly do so for ordinary buyers).

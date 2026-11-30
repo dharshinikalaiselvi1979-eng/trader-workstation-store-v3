@@ -1,0 +1,39 @@
+# ============================================================
+# .env for LIVE payments. Copy these lines into your .env file
+# and replace every YOUR_... placeholder. Keep this file private.
+# Never paste real keys into a chat, email, zip or screenshot.
+# ============================================================
+
+# --- Stripe (only the SECRET key is used; no publishable key needed) ---
+STRIPE_SECRET_KEY=YOUR_NEW_sk_live_KEY_AFTER_ROLLING_IT
+# Add after you create the live webhook (Stripe > Developers > Webhooks), value starts whsec_
+STRIPE_WEBHOOK_SECRET=YOUR_whsec_VALUE
+# Stripe account is in India and customers pay from other countries? keep this line. Otherwise delete it.
+STRIPE_INDIA_EXPORT=1
+
+# --- Your public website address (https, no trailing slash). NOT localhost for real customers ---
+BASE_URL=https://YOUR-DOMAIN.com
+PORT=3000
+REFUND_DAYS=10
+
+# --- Admin: use a long random token, different from any other password ---
+ADMIN_TOKEN=YOUR_LONG_RANDOM_TOKEN_AT_LEAST_20_CHARACTERS
+ADMIN_EMAIL=you@yourdomain.com
+
+# --- Google sign-in (the client ID is public, fine to keep) ---
+GOOGLE_CLIENT_ID=YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com
+
+# --- Email (the names must be exactly these; MAIL_USER / MAIL_PASS are NOT used) ---
+# Option A: Gmail with an App Password (Google Account > Security > 2-Step Verification > App passwords)
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SMTP_SECURE=1
+SMTP_USER=yourname@gmail.com
+SMTP_PASS=YOUR_16_LETTER_APP_PASSWORD
+# Option B instead: RESEND_API_KEY=YOUR_RESEND_KEY  and  MAIL_FROM=Trader WorkStation <orders@yourdomain.com>
+
+# --- AI assistant (optional) ---
+ASSISTANT_API_KEY=YOUR_NEW_GEMINI_KEY
+ASSISTANT_DAILY_MAX=200
+
+# Not used by this site, so delete them from .env: STRIPE_PUBLISHABLE KEY, ADMIN_PASSWORD, MONGO_URI, JWT_SECRET, MAIL_USER, MAIL_PASS

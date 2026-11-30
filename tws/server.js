@@ -1,21 +1,26 @@
 require('dotenv').config();
 const express = require('express'), fs = require('fs'), path = require('path'), crypto = require('crypto'), Stripe = require('stripe');
 
-const KEY = process.env.STRIPE_SECRET_KEY;
+const sh = require('./stripe-help');
+const KEY = String(process.env.STRIPE_SECRET_KEY || '').trim().replace(/^["']+|["']+$/g, ''); // tolerate stray spaces or quotes
 if (!KEY) { console.error('Missing STRIPE_SECRET_KEY. Copy .env.example to .env and add your key.'); process.exit(1); }
-const sopts = process.env.STRIPE_MOCK_PORT ? { host: 'localhost', port: +process.env.STRIPE_MOCK_PORT, protocol: 'http' } : {};
+if (/^pk_/.test(KEY)) { console.error('STRIPE_SECRET_KEY holds a PUBLISHABLE key (starts pk_). This site needs the SECRET key (starts sk_live_ or sk_test_): Stripe Dashboard > Developers > API keys > Secret key.'); process.exit(1); }
+const sopts = process.env.STRIPE_MOCK_PORT ? { host: 'localhost', port: +process.env.STRIPE_MOCK_PORT, protocol: 'http' } : { maxNetworkRetries: 2, timeout: 20000 };
 const stripe = new Stripe(KEY, sopts);
+let lastCheckoutError = null; // shown in Admin > Stripe so a failed live checkout is never a mystery
 const PORT = +process.env.PORT || 3000;
 const REFUND_DAYS = +process.env.REFUND_DAYS || 14; // one source; pages read it from /api/config
 const PUB = path.join(__dirname, 'public'), DATA = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data')), DL = path.resolve(process.env.DL_DIR || path.join(__dirname, 'downloads'));
-const products = JSON.parse(fs.readFileSync(path.join(__dirname, 'products.json'), 'utf8'));
+const catalog = require('./catalog');
+const baseProducts = JSON.parse(fs.readFileSync(path.join(__dirname, 'products.json'), 'utf8')); // starting list and safety net
+const products = baseProducts.slice(); // the LIVE list. Updated in place from Stripe (see "product catalogue" below), so every module sees changes
 const byId = id => products.find(p => p.id === id);
 const byIdOrAlias = id => products.find(p => p.id === id || p.alias === id);
 
 // ---- storage: one JSON file, atomic writes ----
 fs.mkdirSync(DATA, { recursive: true }); fs.mkdirSync(DL, { recursive: true });
 const FILE = path.join(DATA, 'store.json');
-let db = { seq: 0, orders: [], inbox: [], codes: [], posts: null, outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [], users: [], logins: [], reviews: [] };
+let db = { seq: 0, orders: [], inbox: [], codes: [], posts: null, outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [], users: [], logins: [], reviews: [], notes: [], settings: {} };
 try { db = Object.assign(db, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch {}
 const save = () => { fs.writeFileSync(FILE + '.tmp', JSON.stringify(db)); fs.renameSync(FILE + '.tmp', FILE); };
 if (!db.posts) {
@@ -27,6 +32,16 @@ let ADMIN = process.env.ADMIN_TOKEN;
 const TOKFILE = path.join(DATA, 'admin-token.txt');
 if (!ADMIN) { try { ADMIN = fs.readFileSync(TOKFILE, 'utf8').trim(); } catch {} }
 if (!ADMIN) { ADMIN = crypto.randomBytes(12).toString('hex'); fs.writeFileSync(TOKFILE, ADMIN); }
+
+// ---- TWS Email Lifecycle & Live Session Reminders ----
+let twsEmails = null;
+try {
+  twsEmails = require('./tws-emails');
+  if (twsEmails.setDbProvider) twsEmails.setDbProvider(() => db);
+  if (typeof twsEmails.startReminders === 'function') twsEmails.startReminders();
+} catch (e) {
+  console.error('[tws-emails] could not initialize:', e.message);
+}
 
 // ---- helpers ----
 const now = () => new Date().toISOString();
@@ -95,11 +110,19 @@ async function sendPack(o) {
   else attach = files;
   const text = 'Good news: your TradeStation Customer ID (' + L.id + ') was verified and your indicator is ready.\n\n' + (attach.length ? 'Your pack is attached to this email as a zip file.\n\n' : '') + 'You can also download it any time from your order page:\n' + link + '\n\nNever share your TradeStation password with anyone.\n';
   const rec = await mail(to, 'Your indicator pack is ready', text, undefined, attach);
-  if (rec.sent && attach.length) { L.pack_sent_at = now(); L.pack_error = ''; tsHist(o, 'Pack emailed to ' + to); }
+  if (rec.sent && attach.length) {
+    L.pack_sent_at = now(); L.pack_error = ''; tsHist(o, 'Pack emailed to ' + to);
+    if (twsEmails && to) {
+      const u = db.users.find(x => x.email && x.email.toLowerCase() === to.toLowerCase()) || { name: to.split('@')[0], email: to };
+      twsEmails.sendPackSent(u, { id: o.id }).catch(() => {});
+    }
+  }
   else { L.pack_error = why || rec.error || 'The email was not delivered.'; tsHist(o, 'Pack not emailed: ' + L.pack_error); }
   save();
 }
 const tsHist = (o, what) => { o.ts.history = (o.ts.history || []).concat({ at: now(), what }).slice(-30); };
+// a refunded order must not leave an active indicator licence behind
+const revokeOnRefund = o => { if (o.ts && o.ts.status !== 'revoked') { o.ts.status = 'revoked'; tsHist(o, 'Licence revoked: order refunded'); } };
 // orders paid before a product was flagged "tradestation": true still get the Customer ID step
 db.orders.forEach(o => { if (isPaidLike(o) && needsTsId(o) && !o.ts) o.ts = { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [{ at: o.paid_at || now(), what: 'Payment received' }] }; });
 function markPaid(o, s) {
@@ -113,6 +136,17 @@ function markPaid(o, s) {
   if (needsTsId(o)) o.ts = { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [{ at: now(), what: 'Payment received' }] };
   save();
   if (o.email) mail(o.email, 'Your Trader WorkStation order', receipt(o)).catch(() => {});
+  if (twsEmails && o.email) {
+    const prodName = (o.items && o.items[0] && o.items[0].name) || 'Trader WorkStation Indicator Pack';
+    const firstOrder = !db.orders.some(x => x.id !== o.id && isPaidLike(x) && x.email && x.email.toLowerCase() === o.email.toLowerCase());
+    const pm = s && s.payment_intent && s.payment_intent.charges && s.payment_intent.charges.data && s.payment_intent.charges.data[0] && s.payment_intent.charges.data[0].payment_method_details;
+    const cardBrand = (pm && pm.card && pm.card.brand) || (s && s.customer_details && s.customer_details.card_brand) || '';
+    const cardLast4 = (pm && pm.card && pm.card.last4) || '';
+    const receiptUrl = (s && s.payment_intent && s.payment_intent.charges && s.payment_intent.charges.data && s.payment_intent.charges.data[0] && s.payment_intent.charges.data[0].receipt_url) || '';
+    const u = db.users.find(x => x.email && x.email.toLowerCase() === o.email.toLowerCase()) || { name: (s && s.customer_details && s.customer_details.name) || o.email.split('@')[0], email: o.email };
+    twsEmails.sendOrderPlaced(u, { id: o.id, date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) }).catch(() => {});
+    twsEmails.sendPaymentReceived(u, { id: o.id, product: prodName, amount: money(o.amount), cardBrand, cardLast4, date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }), receiptUrl, isFirstOrder: firstOrder }).catch(() => {});
+  }
 }
 async function reconcile(o) {
   if (o.status !== 'pending' && o.status !== 'expired') return;
@@ -124,7 +158,7 @@ async function reconcile(o) {
 }
 const publicOrder = o => ({
   status: o.status, email: o.email, items: o.items, amount: o.amount, code: o.code || '', token: isPaidLike(o) ? o.token : null,
-  licenses: isPaidLike(o) ? o.licenses || [] : [], refundable: refundable(o), refundUntil: o.paid_at ? refundUntil(o).toISOString() : null, ts: isPaidLike(o) ? tsPublic(o) : null, reviewed: db.reviews.some(r => r.order_id === o.id)
+  licenses: isPaidLike(o) ? o.licenses || [] : [], refundable: refundable(o), refundUntil: o.paid_at ? refundUntil(o).toISOString() : null, ts: isPaidLike(o) ? tsPublic(o) : null, reviewed: db.reviews.some(r => r.order_id === o.id), placed_at: o.paid_at || o.created_at
 });
 
 // ---- cart, prices, discount codes ----
@@ -151,10 +185,56 @@ function priceCart(saved, code) {
   for (const s of saved) {
     const p = byId(s.id), base = Math.round(p.price * 100), unit = code ? Math.max(50, Math.round(base * (100 - code.percent) / 100)) : base;
     subtotal += base * s.quantity; total += unit * s.quantity;
-    lines.push({ quantity: s.quantity, price_data: { currency: 'usd', unit_amount: unit, product_data: { name: p.name, description: p.tagline } } });
+    // A Stripe-managed product is linked by id, so Checkout shows its name, description and image straight from Stripe.
+    // The amount is the live Stripe price (after any site discount code); a Price ID is not used because site codes change the amount.
+    lines.push({ quantity: s.quantity, price_data: Object.assign({ currency: 'usd', unit_amount: unit }, p.stripe_id ? { product: p.stripe_id } : { product_data: { name: p.name, description: String(p.stripe_description || p.description || p.tagline || '').slice(0, 500) } }) });
   }
   return { lines, subtotal, total };
 }
+
+// ---- product catalogue: Stripe Products are the source of truth (name, description, price, image, archive) ----
+// products.json is only the starting list and the safety net: if Stripe is unreachable or has nothing, the shop keeps working.
+// Turn the whole thing off with STRIPE_CATALOG=off. Re-sync every CATALOG_SYNC_SECONDS (default 300), on Stripe webhooks, or from Admin > Stripe.
+const catalogOn = () => !/^(off|0|false|no)$/i.test(String(process.env.STRIPE_CATALOG || '').trim());
+const CATALOG_SEC = Math.max(30, +process.env.CATALOG_SYNC_SECONDS || 300);
+const CATFILE = path.join(DATA, 'catalog.json');
+const cat = { at: null, ok: null, error: '', errorFix: '', stripeCount: 0, issues: [], items: [], ms: 0 };
+const hasFile = p => [p.id, p.alias].some(n => n && ['pdf', 'zip'].some(ext => fs.existsSync(path.join(DL, n + '.' + ext))));
+function applyCatalog(list) {
+  if (!db.settings.slugByStripe) db.settings.slugByStripe = {};
+  const r = catalog.build(baseProducts, list, db.settings.slugByStripe);
+  if (!r.products.length) { cat.issues = r.issues.concat([{ level: 'warn', product: '', text: 'Stripe would leave the shop empty, so the previous product list was kept.' }]); return false; }
+  products.length = 0; r.products.forEach(p => products.push(p));
+  if (Object.keys(r.slugAdds).length) { Object.assign(db.settings.slugByStripe, r.slugAdds); save(); }
+  cat.items = r.items.map(i => Object.assign(i, { file: hasFile(i) })); cat.issues = r.issues; cat.stripeCount = list.length;
+  return true;
+}
+async function fetchStripeProducts() {
+  const out = []; let after = '';
+  for (let i = 0; i < 10; i++) {
+    const page = await stripe.products.list(Object.assign({ limit: 100, expand: ['data.default_price'] }, after ? { starting_after: after } : {}));
+    (page.data || []).forEach(sp => out.push(catalog.slim(sp)));
+    if (!page.has_more || !(page.data || []).length) break; after = page.data[page.data.length - 1].id;
+  }
+  return out;
+}
+let catBusy = null;
+function refreshCatalog() {
+  if (!catalogOn()) return Promise.resolve(cat);
+  if (catBusy) return catBusy;
+  const t0 = Date.now();
+  catBusy = (async () => {
+    try {
+      const list = await fetchStripeProducts();
+      applyCatalog(list); cat.ok = true; cat.error = ''; cat.errorFix = ''; cat.at = now();
+      try { fs.writeFileSync(CATFILE + '.tmp', JSON.stringify({ at: cat.at, list })); fs.renameSync(CATFILE + '.tmp', CATFILE); } catch {}
+    } catch (e) { const hh = sh.hint(e); cat.ok = false; cat.error = hh.say; cat.errorFix = hh.fix; console.error('product sync failed: ' + String(e.message).slice(0, 200)); }
+    cat.ms = Date.now() - t0; catBusy = null; return cat;
+  })();
+  return catBusy;
+}
+if (catalogOn()) { try { const c = JSON.parse(fs.readFileSync(CATFILE, 'utf8')); if (Array.isArray(c.list)) { applyCatalog(c.list); cat.at = c.at; } } catch {} } // last known Stripe data, so a restart never shows stale products.json prices
+const absImg = (b, i) => /^https?:\/\//.test(i) ? i : b + i;
 
 const app = express();
 app.set('trust proxy', 1);
@@ -169,8 +249,8 @@ app.post('/api/webhook', express.raw({ type: '*/*' }), (req, res) => {
   if (t === 'checkout.session.completed' || t === 'checkout.session.async_payment_succeeded') {
     const o = db.orders.find(x => x.session_id === obj.id); if (o && obj.payment_status === 'paid') markPaid(o, obj);
   } else if (t === 'charge.refunded' && obj.refunded) {
-    const o = db.orders.find(x => x.payment_intent === obj.payment_intent); if (o) { o.status = 'refunded'; save(); }
-  }
+    const o = db.orders.find(x => x.payment_intent === obj.payment_intent); if (o) { o.status = 'refunded'; revokeOnRefund(o); save(); }
+  } else if (/^(product|price)\.(created|updated|deleted)$/.test(t)) { refreshCatalog(); } // a change made in the Stripe Dashboard shows on the site within seconds
   res.json({ received: true });
 });
 
@@ -179,7 +259,7 @@ const err = (res, code, msg) => res.status(code).json({ error: msg });
 
 // ---- public API ----
 app.get('/api/config', (req, res) => res.json({ refundDays: REFUND_DAYS }));
-app.get('/api/products', (req, res) => res.json(products));
+app.get('/api/products', (req, res) => res.json(products.map(p => { const q = Object.assign({}, p); delete q.stripe_id; delete q.stripe_description; return q; })));
 const postCard = p => ({ slug: p.slug, title: p.title, category: p.category, excerpt: p.excerpt, image: p.image, date: p.date, readMin: p.readMin });
 app.get('/api/posts', (req, res) => res.json(db.posts.filter(p => p.published).sort((a, b) => b.date.localeCompare(a.date)).map(postCard)));
 app.get('/api/posts/:slug', (req, res) => {
@@ -201,10 +281,16 @@ app.post('/api/checkout', async (req, res) => {
   try {
     const b = baseUrl(req);
     const me = currentUser(req);
-    const session = await stripe.checkout.sessions.create(Object.assign({ mode: 'payment', line_items: pr.lines, success_url: b + '/success.html?session_id={CHECKOUT_SESSION_ID}', cancel_url: b + '/cancel.html' }, me ? { customer_email: me.email } : {}));
+    const extras = sh.checkoutExtras(ci.saved.map(s => (byId(s.id) || {}).name));
+    const session = await stripe.checkout.sessions.create(Object.assign({ mode: 'payment', line_items: pr.lines, success_url: b + '/success.html?session_id={CHECKOUT_SESSION_ID}', cancel_url: b + '/cancel.html' }, extras, me ? { customer_email: me.email } : {}));
+    lastCheckoutError = null;
     db.orders.push({ id: ++db.seq, session_id: session.id, token: crypto.randomBytes(16).toString('hex'), payment_intent: null, email: '', amount: pr.total, status: 'pending', items: ci.saved, licenses: [], code: f.code ? f.code.code : '', discount: pr.subtotal - pr.total, base: b, userId: me ? me.id : null, refund_reason: '', admin_note: '', created_at: now(), paid_at: null });
     save(); res.json({ url: session.url });
-  } catch (e) { console.error('checkout failed:', e.message); err(res, 500, 'Payment could not be started. Please try again.'); }
+  } catch (e) {
+    const hh = sh.hint(e); lastCheckoutError = { at: now(), say: hh.say, fix: hh.fix, code: hh.code }; if (hh.code === 'other') refreshCatalog();
+    console.error('checkout failed: ' + String(e.message).slice(0, 300) + '\n   -> ' + hh.say + ' ' + hh.fix);
+    err(res, 500, 'Payment could not be started. Please try again in a minute, or contact us if it keeps happening.');
+  }
 });
 
 app.get('/api/order', async (req, res) => {
@@ -219,7 +305,20 @@ app.get('/download/:token/:id', (req, res) => {
   const p = byIdOrAlias(req.params.id);
   if (!p || !o.items.some(i => i.id === p.id)) return res.status(404).send('Not found.');
   if (p.tradestation && !(o.ts && o.ts.status === 'active')) return res.status(403).send('This indicator is released after your TradeStation Customer ID is approved. Open your order page to check the status.');
-  if (p.tradestation && o.ts) { if (!o.ts.downloaded_at) { o.ts.downloaded_at = now(); tsHist(o, 'Customer downloaded'); save(); } const mine = path.join(DL, 'order-' + o.id + '.zip'); if (fs.existsSync(mine)) return res.download(mine, p.id + '.zip'); }
+  if (p.tradestation && o.ts) {
+    if (!o.ts.downloaded_at) {
+      o.ts.downloaded_at = now();
+      tsHist(o, 'Customer downloaded');
+      save();
+      if (twsEmails && o.email) {
+        const u = db.users.find(x => x.email && x.email.toLowerCase() === o.email.toLowerCase()) || { name: o.email.split('@')[0], email: o.email };
+        const isFirst = !db.orders.some(x => x.id !== o.id && isPaidLike(x) && x.email && x.email.toLowerCase() === o.email.toLowerCase());
+        twsEmails.sendOrderCompleted(u, { id: o.id, isFirstOrder: isFirst }).catch(() => {});
+      }
+    }
+    const mine = path.join(DL, 'order-' + o.id + '.zip');
+    if (fs.existsSync(mine)) return res.download(mine, p.id + '.zip');
+  }
   for (const n of [p.id, p.alias]) for (const ext of ['pdf', 'zip']) { const f = path.join(DL, n + '.' + ext); if (n && fs.existsSync(f)) return res.download(f, p.id + '.' + ext); }
   res.attachment(p.id + '-readme.txt').type('text/plain').send('The file for "' + p.name + '" has not been uploaded yet. Please contact support and quote your order link.\n');
 });
@@ -242,7 +341,18 @@ app.post('/api/order/customer-id', (req, res) => {
   const changed = o.ts.id && o.ts.id !== id;
   o.ts.delivery_email = de && de !== String(o.email || '').toLowerCase() ? de : '';
   o.ts.id = id; o.ts.status = 'pending'; o.ts.submitted_at = now(); o.ts.note = ''; tsHist(o, changed ? 'Customer ID corrected' : 'Customer ID submitted'); save();
-  if (process.env.ADMIN_EMAIL) mail(process.env.ADMIN_EMAIL, 'New licence request: order #' + o.id, 'Order #' + o.id + ' (' + o.email + ') submitted TradeStation Customer ID ' + id + ' for ' + tsNames(o) + '.\nOpen Admin > Licenses to approve it.\n').catch(() => {});
+  if (twsEmails && o.email) {
+    const u = db.users.find(x => x.email && x.email.toLowerCase() === o.email.toLowerCase()) || { name: o.email.split('@')[0], email: o.email };
+    twsEmails.sendCustomerIdEntered(u, { id: o.id, customerId: id }).catch(() => {});
+  }
+  [process.env.ADMIN_EMAIL, process.env.NATHAN_EMAIL].filter(Boolean).forEach(to => mail(to, 'New licence request: order #' + o.id, 'Order #' + o.id + ' (' + o.email + ') submitted TradeStation Customer ID ' + id + ' for ' + tsNames(o) + '.\n' + (db.settings.autoVerify ? 'Auto-verify is ON, so it is being verified automatically.\n' : 'Open the dashboard to verify it.\n')).catch(() => {}));
+  if (db.settings.autoVerify && o.ts.status === 'pending') {
+    o.ts.status = 'active'; o.ts.note = ''; o.ts.verified_at = now(); o.ts.decided_at = o.ts.verified_at; tsHist(o, 'Verified automatically (Auto-verify is on)'); save(); sendPack(o).catch(() => {});
+    if (twsEmails && o.email) {
+      const u = db.users.find(x => x.email && x.email.toLowerCase() === o.email.toLowerCase()) || { name: o.email.split('@')[0], email: o.email };
+      twsEmails.sendCustomerIdVerified(u, { id: o.id, customerId: id }).catch(() => {});
+    }
+  }
   res.json({ ok: true, ts: tsPublic(o) });
 });
 
@@ -266,7 +376,12 @@ app.post('/api/refund', (req, res) => {
   const o = db.orders.find(x => x.session_id === (req.body || {}).session_id);
   if (!o) return err(res, 404, 'Order not found');
   if (!refundable(o)) return err(res, 400, 'Refunds are possible within ' + REFUND_DAYS + ' days of payment.');
-  o.status = 'refund_requested'; o.refund_reason = String((req.body || {}).reason || '').slice(0, 500); save(); res.json({ ok: true });
+  o.status = 'refund_requested'; o.refund_reason = String((req.body || {}).reason || '').slice(0, 500); save();
+  if (twsEmails && o.email) {
+    const u = db.users.find(x => x.email && x.email.toLowerCase() === o.email.toLowerCase()) || { name: o.email.split('@')[0], email: o.email };
+    twsEmails.sendRefundVerified(u, { id: o.id, amount: money(o.amount) }).catch(() => {});
+  }
+  res.json({ ok: true });
 });
 
 const hits = new Map();
@@ -274,9 +389,10 @@ const limited = (key, max) => { const t = Date.now(), l = (hits.get(key) || []).
 const validEmail = e => e.length <= 200 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
 
 // ---- live sessions: the owner sets the date and time in the admin ----
-const sessEnd = x => new Date(new Date(x.start).getTime() + (x.durationMin || 60) * 6e4);
+const sessStart = x => x.start || x.startsAt || '';
+const sessEnd = x => new Date(new Date(sessStart(x) || 0).getTime() + (x.durationMin || 60) * 6e4);
 const regsOf = x => db.inbox.filter(m => m.kind === 'live' && m.sessionId === x.id);
-const activeSession = () => db.sessions.filter(x => !x.cancelled && sessEnd(x) > new Date()).sort((a, b) => a.start.localeCompare(b.start))[0] || null;
+const activeSession = () => db.sessions.filter(x => !x.cancelled && sessStart(x) && sessEnd(x) > new Date()).sort((a, b) => sessStart(a).localeCompare(sessStart(b)))[0] || null;
 const validTz = tz => { try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; } };
 const whenText = x => new Date(x.start).toLocaleString('en-US', { timeZone: validTz(x.tz) ? x.tz : 'UTC', weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
 const spotsLeft = x => x.capacity ? Math.max(0, x.capacity - regsOf(x).length) : null;
@@ -369,6 +485,7 @@ function welcomeMail(u, base) {
 async function sendWelcome(u, base) {
   const m = welcomeMail(u, base), rec = await mail(u.email, m.subject, m.text, m.html);
   u.welcomed_at = now(); u.welcome_ok = !!rec.sent; save();
+  if (twsEmails && u.email) twsEmails.sendWelcome({ name: u.name, email: u.email }).catch(() => {});
 }
 app.get('/api/auth/config', (req, res) => res.json({ enabled: !!GCLIENT(), clientId: GCLIENT() }));
 app.get('/api/auth/me', (req, res) => { res.set('Cache-Control', 'no-store'); const u = currentUser(req); res.json({ user: u ? pubUser(u) : null }); });
@@ -383,7 +500,15 @@ app.post('/api/auth/google', async (req, res) => {
   const token = crypto.randomBytes(32).toString('hex');
   db.logins = db.logins.filter(l => new Date(l.expires) > new Date()).concat({ h: sha(token), userId: u.id, created: now(), expires: new Date(Date.now() + 30 * 864e5).toISOString() });
   save(); setCookie(req, res, token, 30 * 86400);
-  if (isNew) sendWelcome(u, baseUrl(req)).catch(e => console.error('welcome email failed:', e.message));
+  if (isNew) {
+    sendWelcome(u, baseUrl(req)).catch(e => console.error('welcome email failed:', e.message));
+  } else if (twsEmails && u.email) {
+    twsEmails.sendSignedIn({ name: u.name, email: u.email }, {
+      time: new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }),
+      device: req.get('user-agent') || 'Browser',
+      location: req.ip || 'Unknown'
+    }).catch(() => {});
+  }
   res.json({ ok: true, isNew, user: pubUser(u) });
 });
 app.post('/api/auth/logout', (req, res) => { const t = cookiesOf(req).tws_session; if (t) { db.logins = db.logins.filter(l => l.h !== sha(t)); save(); } setCookie(req, res, '', 0); res.json({ ok: true }); });
@@ -400,9 +525,76 @@ app.post('/api/auth/delete', (req, res) => {
 const admin = (req, res, next) => {
   const t = (req.get('authorization') || '').replace(/^Bearer /, '');
   const a = Buffer.from(t), b = Buffer.from(ADMIN);
-  if (a.length === b.length && crypto.timingSafeEqual(a, b)) return next();
+  if (a.length === b.length && crypto.timingSafeEqual(a, b)) { req.actor = 'Admin'; return next(); }
   err(res, 401, 'Unauthorized');
 };
+// ---- Nathan's dashboard: his own login (NATHAN_TOKEN, or auto-made in data/nathan-token.txt); the main admin token also works ----
+let NATHAN = process.env.NATHAN_TOKEN;
+const NTOKFILE = path.join(DATA, 'nathan-token.txt');
+if (!NATHAN) { try { NATHAN = fs.readFileSync(NTOKFILE, 'utf8').trim(); } catch {} }
+if (!NATHAN) { NATHAN = crypto.randomBytes(12).toString('hex'); fs.writeFileSync(NTOKFILE, NATHAN); }
+const tokEq = (t, v) => { const a = Buffer.from(t), b = Buffer.from(v); return a.length === b.length && crypto.timingSafeEqual(a, b); };
+const nathan = (req, res, next) => {
+  const t = (req.get('authorization') || '').replace(/^Bearer /, '');
+  if (t && tokEq(t, NATHAN)) { req.actor = 'Nathan'; return next(); }
+  if (t && tokEq(t, ADMIN)) { req.actor = 'Admin'; return next(); }
+  if (limited('ntfail:' + req.ip, 20)) return err(res, 429, 'Too many wrong tries. Please wait an hour.');
+  err(res, 401, 'Unauthorized');
+};
+const stageOf = o => {
+  if (o.status === 'refunded') return 'refunded';
+  if (!needsTsId(o)) return 'standard';
+  const L = o.ts || { status: 'awaiting_id' };
+  if (L.status === 'active') return L.downloaded_at ? 'downloaded' : L.pack_sent_at ? 'sent' : 'verified';
+  return L.status;
+};
+const nOrder = o => {
+  const u = db.users.find(x => x.email && o.email && x.email.toLowerCase() === o.email.toLowerCase()), L = needsTsId(o) ? (o.ts || { status: 'awaiting_id', id: '', history: [] }) : null;
+  return { id: o.id, placed_at: o.paid_at || o.created_at, email: o.email || '', name: u ? u.name || '' : '', items: o.items.map(i => ({ id: i.id, name: i.name, quantity: i.quantity })), amount: o.amount, order_status: o.status, stage: stageOf(o), indicator: !!L,
+    ts: L ? { status: L.status, id: L.id || '', delivery_email: L.delivery_email || '', submitted_at: L.submitted_at || null, verified_at: L.status === 'active' ? L.verified_at || L.decided_at || null : null, pack_sent_at: L.pack_sent_at || null, pack_error: L.pack_error || '', downloaded_at: L.downloaded_at || null, note: L.note || '', edits: (L.history || []).filter(h => /corrected/.test(h.what)).length, history: L.history || [] } : null,
+    reviewed: db.reviews.some(r => r.order_id === o.id) };
+};
+app.get('/api/nathan/data', nathan, (req, res) => {
+  const list = db.orders.filter(o => isPaidLike(o) || o.status === 'refunded').slice().reverse().slice(0, 500), orders = list.map(nOrder), paid = list.filter(isPaidLike), t0 = Date.now();
+  const count = st => orders.filter(o => o.stage === st && isPaidLike({ status: o.order_status })).length;
+  const customers = new Map();
+  orders.forEach(o => { const k = o.email.toLowerCase(); if (!k) return; const c = customers.get(k) || { email: k, name: '', orders: 0, spent: 0, products: [], last_at: null, customer_ids: [] };
+    c.name = c.name || o.name; c.orders++; if (o.order_status !== 'refunded') c.spent += o.amount; o.items.forEach(i => { if (c.products.indexOf(i.name) < 0) c.products.push(i.name); });
+    if (!c.last_at || o.placed_at > c.last_at) c.last_at = o.placed_at; if (o.ts && o.ts.id && c.customer_ids.indexOf(o.ts.id) < 0) c.customer_ids.push(o.ts.id); customers.set(k, c); });
+  const prods = products.map(p => { const lines = paid.flatMap(o => o.items.filter(i => i.id === p.id).map(i => ({ o, q: i.quantity || 1 })));
+    return { id: p.id, name: p.name, indicator: !!p.tradestation, price: p.price, sold: lines.reduce((n, x) => n + x.q, 0), value: lines.reduce((n, x) => n + x.q * p.price, 0), buyers: new Set(lines.map(x => (x.o.email || '').toLowerCase())).size, last_sold: lines.reduce((m, x) => { const d = x.o.paid_at || x.o.created_at; return !m || d > m ? d : m; }, null) }; });
+  const activity = []; list.forEach(o => (o.ts && o.ts.history || []).forEach(h => activity.push({ at: h.at, what: h.what, order: o.id, email: o.email })));
+  const rv = db.reviews.filter(r => !r.hidden);
+  res.json({ settings: { autoVerify: !!db.settings.autoVerify }, actor: req.actor,
+    summary: { orders: paid.length, revenue: paid.reduce((n, o) => n + o.amount, 0), today: paid.filter(o => (o.paid_at || '').startsWith(now().slice(0, 10))).reduce((n, o) => n + o.amount, 0), week: paid.filter(o => o.paid_at && t0 - new Date(o.paid_at) < 7 * 864e5).reduce((n, o) => n + o.amount, 0),
+      awaiting_id: count('awaiting_id') + count('rejected'), to_verify: count('pending'), verified: count('verified'), sent: count('sent'), downloaded: count('downloaded'), reviews: rv.length, rating: rv.length ? Math.round(rv.reduce((n, r) => n + r.rating, 0) / rv.length * 10) / 10 : 0 },
+    orders, customers: Array.from(customers.values()).sort((a, b) => (b.last_at || '').localeCompare(a.last_at || '')), products: prods, notes: db.notes.slice().reverse(),
+    activity: activity.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 15), reviews: db.reviews.slice().reverse().map(r => ({ id: r.id, name: r.name, rating: r.rating, text: r.text, product: r.product, hidden: !!r.hidden, created_at: r.created_at })) });
+});
+app.post('/api/nathan/notes', nathan, (req, res) => {
+  const b = req.body || {};
+  if (b.action === 'delete') { const n = db.notes.find(x => x.id === b.id); if (!n) return err(res, 404, 'Note not found.'); db.notes = db.notes.filter(x => x !== n); save(); return res.json({ ok: true }); }
+  const text = String(b.text || '').trim().slice(0, 1000), ref = b.kind === 'customer' ? String(b.ref || '').toLowerCase() : String(b.ref || '');
+  if (!['order', 'customer', 'product'].includes(b.kind) || !ref || !text) return err(res, 400, 'Write a note first.');
+  if (b.kind === 'order' && !db.orders.some(o => String(o.id) === ref)) return err(res, 404, 'Order not found.');
+  if (b.kind === 'product' && !byId(ref)) return err(res, 404, 'Product not found.');
+  db.notes.push({ id: ++db.seq, kind: b.kind, ref, text, by: req.actor, at: now() }); save(); res.json({ ok: true });
+});
+app.post('/api/nathan/settings', nathan, (req, res) => { db.settings.autoVerify = !!(req.body || {}).autoVerify; save(); res.json({ ok: true, autoVerify: db.settings.autoVerify }); });
+app.post('/api/nathan/reviews', nathan, (req, res) => {
+  const { id, action } = req.body || {}, r = db.reviews.find(x => x.id === id);
+  if (!r) return err(res, 404, 'Review not found.'); if (action !== 'hide' && action !== 'show') return err(res, 400, 'Bad action');
+  r.hidden = action === 'hide'; save(); res.json({ ok: true });
+});
+app.get('/api/nathan/verified-ids.csv', nathan, (req, res) => {
+  const q = v => { v = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
+  const rows = [['customer_id', 'product', 'order', 'email', 'verified_at']].concat(db.orders.filter(o => o.ts && o.ts.status === 'active' && isPaidLike(o)).map(o => [o.ts.id, tsNames(o), o.id, o.email, o.ts.verified_at || o.ts.decided_at || '']));
+  res.set('Content-Type', 'text/csv; charset=utf-8'); res.set('Content-Disposition', 'attachment; filename="verified-customer-ids.csv"'); res.send(rows.map(r => r.map(q).join(',')).join('\n'));
+});
+
+// ---- live stream (YouTube / Mux): see live-stream.js ----
+require('./live-stream')(app, { db, admin, nathan: (req, res, next) => nathan(req, res, next), err, save, limited, isPaidLike, now, DATA, currentUser, PUB });
+
 app.get('/api/admin/orders', admin, async (req, res) => {
   for (const o of db.orders.filter(x => x.status === 'pending').slice(-20)) await reconcile(o);
   const counted = db.orders.filter(isPaidLike), today = now().slice(0, 10);
@@ -420,8 +612,8 @@ app.get('/api/admin/export.csv', admin, (req, res) => {
 });
 app.get('/api/admin/sessions', admin, (req, res) => {
   const t = new Date();
-  res.json({ interest: db.inbox.filter(m => m.kind === 'live' && !m.sessionId).length, items: db.sessions.slice().sort((a, b) => b.start.localeCompare(a.start)).map(x => Object.assign({}, x, {
-    end: sessEnd(x).toISOString(), when: whenText(x), spotsLeft: spotsLeft(x), state: x.cancelled ? 'cancelled' : t >= sessEnd(x) ? 'ended' : t >= new Date(x.start) ? 'live' : 'upcoming',
+  res.json({ interest: db.inbox.filter(m => m.kind === 'live' && !m.sessionId).length, items: db.sessions.slice().sort((a, b) => sessStart(b).localeCompare(sessStart(a))).map(x => Object.assign({}, x, {
+    end: sessEnd(x).toISOString(), when: whenText(x), spotsLeft: spotsLeft(x), state: x.cancelled ? 'cancelled' : t >= sessEnd(x) ? 'ended' : t >= new Date(sessStart(x) || 0) ? 'live' : 'upcoming',
     registrants: regsOf(x).map(m => ({ name: m.name, email: m.email, created_at: m.created_at, message: m.message })) })) });
 });
 app.post('/api/admin/sessions', admin, async (req, res) => {
@@ -452,15 +644,19 @@ app.post('/api/admin/sessions', admin, async (req, res) => {
 // ---- Stripe connection check and payment history (read-only, straight from Stripe) ----
 const stripeMode = () => process.env.STRIPE_MOCK_PORT ? 'mock' : /^(sk|rk)_live_/.test(KEY) ? 'live' : 'test';
 app.get('/api/admin/stripe', admin, async (req, res) => {
-  const mode = stripeMode(), base = baseUrl(req), out = { mode, keyType: KEY.slice(0, 7), webhook: { enabled: !!process.env.STRIPE_WEBHOOK_SECRET, url: base + '/api/webhook' }, baseUrl: base, refundDays: REFUND_DAYS, warnings: [] };
+  const mode = stripeMode(), base = baseUrl(req), out = { mode, keyType: KEY.slice(0, 7), webhook: { enabled: !!process.env.STRIPE_WEBHOOK_SECRET, url: base + '/api/webhook' }, baseUrl: base, refundDays: REFUND_DAYS, warnings: [], india: /^(1|true|yes|on)$/i.test(String(process.env.STRIPE_INDIA_EXPORT || '')), lastCheckoutError };
   if (mode === 'live' && (/localhost|127\.0\.0\.1/.test(base) || !/^https:/.test(base))) out.warnings.push('Your site address is ' + base + '. For real payments it should be your public https address. Set BASE_URL in .env.');
   if (mode === 'live' && !process.env.STRIPE_WEBHOOK_SECRET) out.warnings.push('No webhook is set up. Orders still confirm when the buyer lands on the order page or you open the admin, but a webhook is safer (see STRIPE-SETUP.txt).');
   try {
     const a = await stripe.accounts.retrieve();
     out.account = { id: a.id, country: a.country, email: a.email, name: (a.business_profile && a.business_profile.name) || (a.settings && a.settings.dashboard && a.settings.dashboard.display_name) || '', charges_enabled: !!a.charges_enabled, payouts_enabled: !!a.payouts_enabled, details_submitted: !!a.details_submitted, currency: a.default_currency };
-  } catch (e) { out.error = String(e.message || 'Could not reach Stripe').slice(0, 300); }
+  } catch (e) { out.error = String(e.message || 'Could not reach Stripe').slice(0, 300); const hh = sh.hint(e); out.errorSay = hh.say; out.errorFix = hh.fix; }
   res.json(out);
 });
+const catView = () => ({ mode: stripeMode(), enabled: catalogOn(), at: cat.at, ok: cat.ok, error: cat.error, errorFix: cat.errorFix, stripeCount: cat.stripeCount, everySeconds: CATALOG_SEC, issues: cat.issues,
+  items: cat.items.length ? cat.items : products.map(p => ({ id: p.id, name: p.name, price: p.price, alias: p.alias || '', source: 'site file', stripe_id: '', tradestation: !!p.tradestation, file: hasFile(p) })) });
+app.get('/api/admin/catalog', admin, (req, res) => res.json(catView()));
+app.post('/api/admin/catalog/sync', admin, async (req, res) => { await refreshCatalog(); res.json(catView()); });
 app.get('/api/admin/stripe/payments', admin, async (req, res) => {
   try {
     const list = await stripe.charges.list({ limit: 40 }), mode = stripeMode();
@@ -493,20 +689,31 @@ app.post('/api/admin/refund', admin, async (req, res) => {
   if (action === 'reject') { o.status = 'paid'; o.admin_note = String(note || '').slice(0, 500); save(); return res.json({ ok: true }); }
   try {
     if (o.payment_intent) await stripe.refunds.create({ payment_intent: o.payment_intent });
-    o.status = 'refunded'; o.admin_note = String(note || '').slice(0, 500); save();
+    o.status = 'refunded'; revokeOnRefund(o); o.admin_note = String(note || '').slice(0, 500); save();
     if (o.email) mail(o.email, 'Your refund', 'Your order was refunded in full. It can take a few days to show on your statement.\n').catch(() => {});
+    if (twsEmails && o.email) {
+      const u = db.users.find(x => x.email && x.email.toLowerCase() === o.email.toLowerCase()) || { name: o.email.split('@')[0], email: o.email };
+      twsEmails.sendRefundIssued(u, { id: o.id, amount: money(o.amount), refundDate: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) }).catch(() => {});
+    }
     res.json({ ok: true });
   } catch (e) { console.error('refund failed:', e.message); err(res, 502, 'Stripe refused the refund: ' + e.message); }
 });
 app.get('/api/admin/licenses', admin, (req, res) => res.json(db.orders.filter(o => o.ts && isPaidLike(o) || (o.ts && o.status === 'refunded')).reverse().map(o => ({ id: o.id, email: o.email, product: tsNames(o), paid_at: o.paid_at, order_status: o.status, customer_id: o.ts.id, delivery_email: o.ts.delivery_email || o.email, placed_at: o.paid_at, pack_sent_at: o.ts.pack_sent_at || null, pack_error: o.ts.pack_error || '', downloaded_at: o.ts.downloaded_at || null, reviewed: db.reviews.some(r => r.order_id === o.id), status: o.ts.status, submitted_at: o.ts.submitted_at, decided_at: o.ts.decided_at, note: o.ts.note, history: o.ts.history || [] }))));
-app.post('/api/admin/licenses', admin, (req, res) => {
+const licenseHandler = (req, res) => {
   const { id, action, note } = req.body || {}, o = db.orders.find(x => x.id === id);
   if (!o || !o.ts) return err(res, 404, 'Licence not found.');
-  const L = o.ts, n = String(note || '').slice(0, 300);
-  if (action === 'approve') { if (L.status !== 'pending' || !isPaidLike(o)) return err(res, 400, 'Only paid orders waiting for approval can be approved.'); L.status = 'active'; L.note = ''; L.verified_at = now(); tsHist(o, 'Verified (approved)'); }
-  else if (action === 'reject') { if (L.status !== 'pending') return err(res, 400, 'Only requests waiting for approval can be sent back.'); L.status = 'rejected'; L.note = n; tsHist(o, 'Sent back: ' + (n || 'no reason')); }
-  else if (action === 'revoke') { if (L.status !== 'active') return err(res, 400, 'Only active licences can be revoked.'); L.status = 'revoked'; L.note = n; tsHist(o, 'Revoked'); }
-  else if (action === 'reactivate') { if (L.status !== 'revoked') return err(res, 400, 'Only revoked licences can be re-activated.'); L.status = 'active'; L.note = ''; tsHist(o, 'Re-activated'); }
+  const L = o.ts, n = String(note || '').slice(0, 300), by = req.actor ? ' by ' + req.actor : '';
+  if (action === 'approve') {
+    if (L.status !== 'pending' || !isPaidLike(o)) return err(res, 400, 'Only paid orders waiting for approval can be approved.');
+    L.status = 'active'; L.note = ''; L.verified_at = now(); tsHist(o, 'Verified' + by);
+    if (twsEmails && o.email) {
+      const u = db.users.find(x => x.email && x.email.toLowerCase() === o.email.toLowerCase()) || { name: o.email.split('@')[0], email: o.email };
+      twsEmails.sendCustomerIdVerified(u, { id: o.id, customerId: L.id }).catch(() => {});
+    }
+  }
+  else if (action === 'reject') { if (L.status !== 'pending') return err(res, 400, 'Only requests waiting for approval can be sent back.'); L.status = 'rejected'; L.note = n; tsHist(o, 'Sent back: ' + (n || 'no reason') + by); }
+  else if (action === 'revoke') { if (L.status !== 'active') return err(res, 400, 'Only active licences can be revoked.'); L.status = 'revoked'; L.note = n; tsHist(o, 'Revoked' + by); }
+  else if (action === 'reactivate') { if (L.status !== 'revoked') return err(res, 400, 'Only revoked licences can be re-activated.'); L.status = 'active'; L.note = ''; tsHist(o, 'Re-activated' + by); }
   else if (action === 'resend') { if (L.status !== 'active') return err(res, 400, 'Approve the licence first.'); L.decided_at = L.decided_at || now(); save(); sendPack(o).catch(() => {}); return res.json({ ok: true }); }
   else return err(res, 400, 'Bad action');
   L.decided_at = now(); save();
@@ -514,7 +721,9 @@ app.post('/api/admin/licenses', admin, (req, res) => {
   if (action === 'approve') sendPack(o).catch(() => {});
   if (o.email && action === 'reject') mail(o.email, 'Please check your Customer ID', 'We could not confirm the TradeStation Customer ID on your order.' + (n ? '\n\nNote from us: ' + n : '') + '\n\nPlease open your order page and enter it again: ' + link + '\n').catch(() => {});
   res.json({ ok: true });
-});
+};
+app.post('/api/admin/licenses', admin, licenseHandler);
+app.post('/api/nathan/licenses', (req, res, next) => nathan(req, res, next), licenseHandler);
 app.get('/api/admin/reviews', admin, (req, res) => res.json(db.reviews.slice().reverse()));
 app.post('/api/admin/reviews', admin, (req, res) => {
   const { id, action } = req.body || {}, r = db.reviews.find(x => x.id === id);
@@ -715,8 +924,8 @@ app.get('/p/:id', (req, res) => {
   const p = byIdOrAlias(req.params.id);
   if (!p) return res.status(404).send(fs.readFileSync(path.join(PUB, '404.html'), 'utf8'));
   const b = baseUrl(req);
-  sendPage(res, 'product.html', { title: p.name + ' | Trader WorkStation', desc: p.tagline + ' ' + p.format + ' guide. Educational use only.', type: 'product', image: b + p.image,
-    ld: { '@context': 'https://schema.org', '@type': 'Product', name: p.name, description: p.description, image: b + p.image, offers: { '@type': 'Offer', price: p.price.toFixed(2), priceCurrency: 'USD', availability: 'https://schema.org/InStock', url: b + '/p/' + p.id } } });
+  sendPage(res, 'product.html', { title: p.name + ' | Trader WorkStation', desc: p.tagline + ' ' + p.format + ' guide. Educational use only.', type: 'product', image: absImg(b, p.image),
+    ld: { '@context': 'https://schema.org', '@type': 'Product', name: p.name, description: p.description, image: absImg(b, p.image), offers: { '@type': 'Offer', price: p.price.toFixed(2), priceCurrency: 'USD', availability: 'https://schema.org/InStock', url: b + '/p/' + p.id } } });
 });
 app.get('/blog/:slug', (req, res) => {
   const p = db.posts.find(x => x.slug === req.params.slug && x.published);
@@ -726,7 +935,7 @@ app.get('/blog/:slug', (req, res) => {
 app.get('/robots.txt', (req, res) => res.type('text').send('User-agent: *\nDisallow: /admin.html\nDisallow: /api/\nSitemap: ' + baseUrl(req) + '/sitemap.xml\n'));
 app.get('/sitemap.xml', (req, res) => {
   const b = baseUrl(req);
-  const urls = ['/', '/products', '/blog', '/strategies', '/about.html', '/contact.html', '/faq.html', '/refund-policy.html', '/terms.html', '/privacy.html', '/risk-disclosure.html', '/find-orders.html', ...products.map(p => '/p/' + p.id), ...db.posts.filter(p => p.published).map(p => '/blog/' + p.slug), ...db.strategies.filter(p => p.published).map(p => '/strategies/' + p.slug)];
+  const urls = ['/', '/products', '/blog', '/strategies', '/about.html', '/live.html', '/contact.html', '/faq.html', '/refund-policy.html', '/terms.html', '/privacy.html', '/risk-disclosure.html', '/find-orders.html', ...products.map(p => '/p/' + p.id), ...db.posts.filter(p => p.published).map(p => '/blog/' + p.slug), ...db.strategies.filter(p => p.published).map(p => '/strategies/' + p.slug)];
   res.type('xml').send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls.map(u => '<url><loc>' + b + u + '</loc></url>').join('') + '</urlset>');
 });
 app.use(express.static(PUB, { extensions: ['html'] }));
@@ -736,17 +945,32 @@ app.use((req, res) => {
 });
 
 if (require.main === module) { const server = app.listen(PORT, () => {
-  const live = KEY.startsWith('sk_live');
+  const live = /^(sk|rk)_live_/.test(KEY);
   console.log('\n  Trader WorkStation store');
   console.log('  Store:  http://localhost:' + PORT);
   console.log('  Admin:  http://localhost:' + PORT + '/admin.html');
   console.log('  Token:  ' + ADMIN);
+  console.log("  Nathan's dashboard:  http://localhost:" + PORT + '/nathan.html   Token: ' + NATHAN);
   console.log('  Stripe: ' + (live ? 'LIVE - real money' : 'test mode'));
   console.log('  Email:  ' + (process.env.RESEND_API_KEY ? 'Resend enabled' : 'not set up (emails are saved in the admin Emails tab)'));
   console.log('  Market ticker: ' + (process.env.TICKER === 'off' ? 'off' : 'crypto live (Binance); US stocks ' + (process.env.FINNHUB_API_KEY ? 'live (Finnhub)' : 'off - add FINNHUB_API_KEY, free at finnhub.io')));
   console.log('  Assistant: ' + (process.env.ASSISTANT === 'off' ? 'off' : (process.env.ASSISTANT_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY) ? 'AI answers on' : 'search mode (add ASSISTANT_API_KEY for free AI answers)'));
   console.log('  Google sign-in: ' + (process.env.GOOGLE_CLIENT_ID ? 'on' : 'off - add GOOGLE_CLIENT_ID (see GOOGLE-LOGIN-SETUP.txt)'));
   console.log('  Email: ' + (process.env.SMTP_HOST ? 'SMTP (' + process.env.SMTP_HOST + ')' : process.env.RESEND_API_KEY ? 'Resend' : 'not set up - emails are only saved in Admin > Emails'));
-  console.log('  AI voice: ' + (process.env.OPENAI_API_KEY ? 'enabled' : 'not set up (you can still upload audio files)') + '\n');
+  console.log('  AI voice: ' + (process.env.OPENAI_API_KEY ? 'enabled' : 'not set up (you can still upload audio files)'));
+  // Friendly start-up check: is Stripe really connected, and is anything in .env silently ignored?
+  let envText = ''; try { envText = fs.readFileSync(path.join(__dirname, '.env'), 'utf8'); } catch {}
+  const notes = sh.envProblems(envText);
+  ['MAIL_USER', 'MAIL_PASS', 'ADMIN_PASSWORD'].forEach(n => { if (process.env[n]) notes.push(n + ' is in .env but this site does not use it' + (n === 'ADMIN_PASSWORD' ? ' (the admin login is ADMIN_TOKEN).' : ' (email uses SMTP_HOST/SMTP_USER/SMTP_PASS or RESEND_API_KEY).')); });
+  if (live && (!process.env.BASE_URL || /localhost|127\.0\.0\.1|^http:/.test(process.env.BASE_URL))) notes.push('LIVE key, but BASE_URL is not a public https address. Customers cannot return from Stripe to a local address. Set BASE_URL=https://your-domain.');
+  if (live && !process.env.STRIPE_WEBHOOK_SECRET) notes.push('LIVE key without STRIPE_WEBHOOK_SECRET: orders confirm only when the buyer lands back on the site. Add the live webhook (STRIPE-SETUP.txt step 3).');
+  notes.forEach(n => console.log('  !! ' + n));
+  if (catalogOn() && !process.env.STRIPE_MOCK_PORT) {
+    const shown = () => console.log('  Products: ' + (cat.ok ? cat.items.filter(i => i.source === 'stripe').length + ' managed in Stripe, ' + cat.items.filter(i => i.source !== 'stripe').length + ' only in products.json' : 'could not read Stripe (' + cat.error + '). The shop uses the last known list.'));
+    refreshCatalog().then(shown); setInterval(() => refreshCatalog(), CATALOG_SEC * 1000).unref();
+  }
+  if (!process.env.STRIPE_MOCK_PORT) stripe.accounts.retrieve().then(a => console.log('  Stripe check: connected' + (a.country ? ' (' + a.country + ')' : '') + '. Can take payments: ' + (a.charges_enabled ? 'YES' : 'NO - finish activating the account in the Stripe Dashboard') + '. Payouts: ' + (a.payouts_enabled ? 'yes' : 'not yet') + '.\n'))
+    .catch(e => { const hh = sh.hint(e); console.log('  Stripe check: NOT connected. ' + hh.say + '\n     ' + hh.fix + '\n'); });
+  else console.log('');
 }); server.requestTimeout = 0; server.timeout = 0; }
 module.exports = app;

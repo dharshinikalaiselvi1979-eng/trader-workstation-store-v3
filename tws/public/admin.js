@@ -43,6 +43,7 @@
     var items = [['Paid orders', t.orders], ['Revenue', cents(t.cents)], ['Today', cents(t.todayCents)], ['Refund requests', o.pendingRefunds], ['Signed-in users', o.users], ['Messages', o.messages], ['Active codes', o.activeCodes]];
     m.appendChild(h('div', { class: 'cards' }, items.map(function (x) { return h('div', { class: 'card' }, h('div', { class: 'k', text: x[0] }), h('div', { class: 'v', text: String(x[1]) })); })));
     m.appendChild(h('div', { class: 'card', style: 'margin-top:14px' }, h('div', { class: 'k', text: 'Next live session' }), h('div', { style: 'margin-top:4px;font-weight:700', text: o.live ? o.live.when + ' · ' + o.live.title + ' · ' + o.live.registrants + ' registered' : 'None scheduled. Open the Live sessions tab to set one.' })));
+    m.appendChild(membersCard(true));
     m.appendChild(h('p', { class: 'note', style: 'margin-top:14px', text: 'Stripe: ' + (o.stripeMode === 'live' ? 'LIVE mode (real money). ' : 'test mode (no real money). ') + (o.tickerOff ? 'Market ticker: off (TICKER=off in .env).' : 'Market ticker: crypto is live (Binance). US stocks: ' + (o.tickerStocks ? 'live (Finnhub).' : 'off. Add FINNHUB_API_KEY to .env (free key at finnhub.io) and restart.')) }));
     m.appendChild(h('h2', { text: 'Latest orders' }));
     m.appendChild(table(['#', 'Date', 'Email', 'Total', 'Status'], o.orders.slice(0, 6).map(function (x) { return td(String(x.id), when(x.created_at), x.email, cents(x.amount), h('span', { class: 'st ' + x.status, text: x.status.replace('_', ' ') })); })));
@@ -133,12 +134,139 @@
   }
 
   var sEdit = null;
+  function streamCard() {
+    var box = h('div', { class: 'card', style: 'margin:0 0 22px' });
+    var two = function (n) { return (n < 10 ? '0' : '') + n; };
+    var localInput = function (iso) { var d = new Date(iso); return isNaN(d) ? '' : d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + 'T' + two(d.getHours()) + ':' + two(d.getMinutes()); };
+    function load() { json('/api/admin/stream').then(draw).catch(function (e) { box.textContent = ''; box.appendChild(h('p', { class: 'msg bad', text: 'Live stream controls are not installed on the server yet. Run: node install-live.js  (' + e.message + ')' })); }); }
+    function draw(d) {
+      var s = d.settings; box.textContent = '';
+      var label = { off: 'Hidden', starting: 'Starting soon', live: 'LIVE now', ended: 'Ended' }[s.status] || s.status, msg = h('p', { class: 'msg', role: 'alert' });
+      var provider = h('select', { 'aria-label': 'Where the stream comes from' }, h('option', { value: 'youtube', text: 'YouTube (public)' }), h('option', { value: 'mux', text: 'Mux (can be private)' })); provider.value = s.provider;
+      var access = h('select', { 'aria-label': 'Who can watch' }, h('option', { value: 'public', text: 'Everyone' }), h('option', { value: 'customers', text: 'Paid customers only' })); access.value = s.access;
+      var yt = h('input', { placeholder: 'Paste the YouTube link or the 11-character video ID', value: s.youtubeId || '' });
+      var mx = h('input', { placeholder: 'Mux playback ID', value: s.muxPlaybackId || '' });
+      var title = h('input', { maxlength: 100, placeholder: 'Session title', value: s.title || '' });
+      var desc = h('textarea', { rows: 2, maxlength: 500, placeholder: 'What this session covers (optional)' }); desc.value = s.description || '';
+      var startsAt = h('input', { type: 'datetime-local', value: s.startsAt ? localInput(s.startsAt) : '' });
+      var ytRow = h('div', {}, h('label', { text: 'YouTube link or video ID' }), yt), mxRow = h('div', {}, h('label', { text: 'Mux playback ID' }), mx), acRow = h('div', {}, h('label', { text: 'Who can watch' }), access);
+      var warn = h('p', { class: 'note' });
+      function sync() {
+        var isMux = provider.value === 'mux'; ytRow.style.display = isMux ? 'none' : ''; mxRow.style.display = isMux ? '' : 'none'; acRow.style.display = isMux ? '' : 'none';
+        if (!isMux) access.value = 'public';
+        warn.textContent = isMux && access.value === 'customers' ? (d.muxReady ? 'Only signed-in customers with a paid order (or who open their order link) can watch. The Mux playback ID must use the "signed" playback policy.' : 'Not ready: add MUX_SIGNING_KEY_ID and MUX_SIGNING_KEY_PRIVATE to .env, restart, then try again (see LIVE-SETUP.txt).') : isMux ? 'The Mux playback ID must use the "public" playback policy for a public stream.' : 'Anyone with the Live page link can watch.';
+      }
+      provider.addEventListener('change', sync); access.addEventListener('change', sync); sync();
+      var payload = function () { return { provider: provider.value, access: provider.value === 'youtube' ? 'public' : access.value, youtubeId: yt.value, muxPlaybackId: mx.value, title: title.value, description: desc.value, startsAt: startsAt.value ? new Date(startsAt.value).toISOString() : '' }; };
+      var go = function (action, ask) { if (ask && !confirm(ask)) return; msg.className = 'msg'; msg.textContent = ''; json('/api/admin/stream', Object.assign({ action: action }, payload())).then(function (r) { draw(r); }).catch(function (e) { msg.className = 'msg bad'; msg.textContent = e.message; }); };
+      box.appendChild(h('h2', { style: 'margin-top:0', text: 'Live stream (website player)' }));
+      box.appendChild(h('p', { class: 'sub' }, 'Status: ', h('span', { class: 'st ' + (s.status === 'live' || s.status === 'starting' ? 'paid' : 'expired'), text: label }), ' The player appears on your ', h('a', { href: '/live.html', target: '_blank', rel: 'noopener', text: 'Live page' }), '. Your client starts the broadcast in OBS; here you only paste the video ID and press Go live.'));
+      box.appendChild(h('div', { class: 'form' },
+        h('div', { class: 'grid2', style: 'grid-template-columns:repeat(auto-fit,minmax(210px,1fr))' }, h('div', {}, h('label', { text: 'Stream comes from' }), provider), acRow, ytRow, mxRow, h('div', {}, h('label', { text: 'Title' }), title), h('div', {}, h('label', { text: 'Starts at (for the countdown, optional)' }), startsAt)),
+        warn, h('label', { text: 'Description' }), desc,
+        h('div', { class: 'row', style: 'margin-top:14px' },
+          h('button', { class: 'btn g', text: 'Save settings', onclick: function () { go('save'); } }),
+          h('button', { class: 'btn g', text: 'Show "Starting soon"', onclick: function () { go('starting'); } }),
+          h('button', { class: 'btn', text: s.status === 'live' ? 'Update live stream' : 'Go live', onclick: function () { go('live'); } }),
+          h('button', { class: 'btn d', text: 'End session', onclick: function () { go('end', 'End the session? Viewers will see "This session has ended".'); } }),
+          h('button', { class: 'btn g', text: 'Hide (no session)', onclick: function () { go('off'); } }),
+          h('a', { class: 'btn g', href: '/live.html', target: '_blank', rel: 'noopener', text: 'Preview page' })), msg,
+        h('p', { class: 'note', text: 'Never paste an OBS stream key here. Tip: put your Live page address (https://your-site/live.html) in the "Join link" of a scheduled session below, so reminder emails send people to the player.' })));
+    }
+    box.appendChild(h('p', { class: 'note', text: 'Loading…' })); load(); return box;
+  }
+
+  // ---- registered members of the live sessions (full list on Live sessions, short list on Dashboard) ----
+  function csvCell(v) { v = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; }
+  function loadMembers() {
+    return json('/api/admin/live/members').catch(function (e) {
+      if (e.auth) throw e;
+      // older server without the members endpoint: build the list from the sessions endpoint (no customer flags)
+      return json('/api/admin/sessions').then(function (d) {
+        var members = [], sessions = d.items.map(function (x) {
+          x.registrants.forEach(function (r) { members.push({ name: r.name, email: r.email, message: r.message, registered_at: r.created_at, sessionId: x.id, sessionTitle: x.title, customer: null, account: null }); });
+          return { id: x.id, title: x.title, start: x.start, tz: x.tz, state: x.state, capacity: x.capacity || null, registered: x.registrants.length };
+        });
+        members.sort(function (a, b) { return String(b.registered_at).localeCompare(String(a.registered_at)); });
+        return { sessions: sessions, members: members, totals: { all: members.length, customers: 0, waiting: d.interest || 0 }, basic: true };
+      });
+    });
+  }
+  function memberStatus(m) {
+    if (m.customer === null || m.customer === undefined) return '';
+    return m.customer ? h('span', { class: 'st paid', text: 'Customer' }) : m.account ? h('span', { class: 'st pending', text: 'Account' }) : h('span', { class: 'st expired', text: 'Visitor' });
+  }
+  function nextOf(d) {
+    var up = d.sessions.filter(function (x) { return x.state === 'upcoming' || x.state === 'live'; });
+    up.sort(function (a, b) { return String(a.start).localeCompare(String(b.start)); });
+    return up[0] || null;
+  }
+  function membersCard(compact) {
+    var box = h('div', { class: 'card', style: 'margin-top:14px' }), body = h('div', { class: 'note', text: 'Loading the list…' });
+    box.appendChild(compact ? h('div', { class: 'k', text: 'Live session registrations' }) : h('h2', { text: 'Registered members', style: 'margin:0 0 4px' })); box.appendChild(body);
+    loadMembers().then(function (d) { draw(d); }).catch(function (e) { body.textContent = e.auth ? 'Please sign in again.' : 'Could not load the list: ' + e.message; });
+    function draw(d) {
+      body.textContent = ''; body.className = '';
+      var nx = nextOf(d), sel = nx ? 's:' + nx.id : 'all', q = '';
+      var holder = h('div'), stats = h('p', { class: 'note', style: 'margin:6px 0 10px' });
+      if (compact) {
+        var list = nx ? d.members.filter(function (m) { return m.sessionId === nx.id; }) : [];
+        stats.textContent = nx ? nx.title + ' · ' + when(nx.start) + ' · ' + list.length + (nx.capacity ? ' of ' + nx.capacity : '') + ' registered' : 'No session is scheduled. ' + (d.totals.waiting ? d.totals.waiting + ' people are on the waiting list.' : '');
+        body.appendChild(stats);
+        if (list.length) body.appendChild(table(['Registered', 'Name', 'Email', 'Status'], list.slice(0, 8).map(function (m) { return td(when(m.registered_at), m.name, m.email, memberStatus(m)); })));
+        else if (nx) body.appendChild(h('p', { class: 'note', text: 'Nobody has registered for this session yet.' }));
+        body.appendChild(h('p', { style: 'margin-top:10px' }, h('button', { class: 'btn g s', text: list.length > 8 ? 'See all ' + list.length + ' members' : 'Open the full list', onclick: function () { tab = 'live'; editing = null; shell(); } })));
+        return;
+      }
+      var pick = h('select', { 'aria-label': 'Show members of' }), search = h('input', { type: 'search', placeholder: 'Search name, email or message', 'aria-label': 'Search members' });
+      function opt(v, t) { var o = h('option', { value: v, text: t }); pick.appendChild(o); }
+      if (nx) opt('s:' + nx.id, 'Next session: ' + nx.title + ' (' + nx.registered + ')');
+      opt('all', 'Everyone (' + d.totals.all + ')');
+      d.sessions.forEach(function (x) { if (!nx || x.id !== nx.id) opt('s:' + x.id, x.title + ' · ' + new Date(x.start).toLocaleDateString() + ' (' + x.registered + ')'); });
+      opt('waiting', 'Waiting list: no session was scheduled (' + d.totals.waiting + ')');
+      pick.value = sel;
+      function current() {
+        var qq = q.trim().toLowerCase();
+        return d.members.filter(function (m) {
+          if (sel === 'waiting' ? m.sessionId : sel !== 'all' && 's:' + m.sessionId !== sel) return false;
+          return !qq || (m.name + ' ' + m.email + ' ' + m.message + ' ' + m.sessionTitle).toLowerCase().indexOf(qq) !== -1;
+        });
+      }
+      function render() {
+        var list = current(), cust = list.filter(function (m) { return m.customer; }).length; holder.textContent = '';
+        stats.textContent = list.length + ' shown' + (d.basic ? '' : ' · ' + cust + ' already customers') + ' · ' + d.totals.all + ' in total';
+        if (!list.length) { holder.appendChild(h('p', { class: 'note', text: d.totals.all ? 'No one matches this filter.' : 'Nobody has registered yet. People register with the Reserve my spot form on the home page (#live).' })); return; }
+        holder.appendChild(table(['Registered', 'Name', 'Email', 'Status', 'Session', 'Why they want to join'], list.map(function (m) {
+          return td(when(m.registered_at), m.name, m.email, memberStatus(m), m.sessionId ? m.sessionTitle : 'Waiting list', m.message);
+        })));
+      }
+      pick.addEventListener('change', function () { sel = pick.value; render(); });
+      search.addEventListener('input', function () { q = search.value; render(); });
+      var copyB = h('button', { class: 'btn g s', text: 'Copy emails', onclick: function (e) {
+        var seen = {}, t = current().filter(function (m) { var k = m.email.toLowerCase(); return seen[k] ? false : (seen[k] = true); }).map(function (m) { return m.email; }).join(', ');
+        if (!t) return; if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () { e.target.textContent = 'Copied'; }, function () { window.prompt('Copy these emails:', t); }); else window.prompt('Copy these emails:', t);
+      } });
+      var csvB = h('button', { class: 'btn g s', text: 'Download CSV', onclick: function () {
+        var rows = [['Registered', 'Name', 'Email', 'Customer', 'Has account', 'Session', 'Message']].concat(current().map(function (m) {
+          return [m.registered_at, m.name, m.email, m.customer === null ? '' : m.customer ? 'yes' : 'no', m.account === null ? '' : m.account ? 'yes' : 'no', m.sessionId ? m.sessionTitle : 'Waiting list', m.message]; }));
+        var blob = new Blob(['﻿' + rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+        var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'live-registrations-' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click();
+        setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+      } });
+      body.appendChild(h('div', { class: 'row', style: 'margin-top:8px;flex-wrap:wrap;align-items:flex-end' }, h('div', { style: 'flex:2 1 260px' }, pick), h('div', { style: 'flex:1 1 200px' }, search), copyB, csvB));
+      body.appendChild(stats); body.appendChild(holder); render();
+      if (!d.basic) body.appendChild(h('p', { class: 'note', style: 'margin-top:8px', text: 'Customer = has a paid order. Account = has signed in on the website. Visitor = neither yet.' }));
+    }
+    return box;
+  }
+
   function liveSessions(m) {
     var view2 = function () { var mm = document.getElementById('view'); mm.textContent = ''; liveSessions(mm); };
     var tzName = (Intl.DateTimeFormat().resolvedOptions() || {}).timeZone || 'UTC', pad = function (n) { return (n < 10 ? '0' : '') + n; };
     var x = sEdit || null, d0 = x ? new Date(x.start) : null;
     m.appendChild(h('h1', { text: 'Live sessions' }));
     m.appendChild(h('p', { class: 'sub', text: 'Set the date and time of your next live session. Visitors see it on the home page in their own time zone.' }));
+    m.appendChild(streamCard()); m.appendChild(membersCard(false));
     var title = h('input', { maxlength: 100, placeholder: 'Live session', value: x ? x.title : '' });
     var date = h('input', { type: 'date', value: d0 ? d0.getFullYear() + '-' + pad(d0.getMonth() + 1) + '-' + pad(d0.getDate()) : '' });
     var time = h('input', { type: 'time', value: d0 ? pad(d0.getHours()) + ':' + pad(d0.getMinutes()) : '19:00' });
@@ -328,14 +456,15 @@
     m.appendChild(h('h1', { text: 'Stripe' }));
     m.appendChild(h('p', { class: 'sub', text: 'Check that your website is connected to your Stripe account, and see the payment history straight from Stripe.' }));
     var top = h('div', { class: 'card', style: 'margin-bottom:18px' }, h('p', { text: 'Checking the connection…' })), hist = h('div');
-    m.appendChild(top); m.appendChild(h('h2', { text: 'Payment history (from Stripe)' })); m.appendChild(hist);
+    var prodBox = h('div', { class: 'card', style: 'margin-bottom:18px' }, h('p', { text: 'Loading…' }));
+    m.appendChild(top); m.appendChild(h('h2', { text: 'Products on your website' })); m.appendChild(prodBox); m.appendChild(h('h2', { text: 'Payment history (from Stripe)' })); m.appendChild(hist);
     function row(ok, text, fix) { return h('div', { style: 'padding:8px 0;border-bottom:1px solid var(--line)' }, h('span', { class: 'st ' + (ok === true ? 'paid' : ok === false ? 'refund_requested' : 'expired'), text: ok === true ? '✓ ' : ok === false ? '! ' : '• ' }), text, fix ? h('div', { class: 'note', text: fix }) : null); }
     function check() {
       top.textContent = ''; top.appendChild(h('p', { text: 'Checking the connection…' }));
       json('/api/admin/stripe').then(function (d) {
         top.textContent = '';
         top.appendChild(h('div', { class: 'row', style: 'justify-content:space-between' }, h('strong', { text: 'Connection' }), h('button', { class: 'btn g s', text: 'Check again', onclick: check })));
-        if (d.error) top.appendChild(row(false, 'Not connected: ' + d.error, 'Open the .env file, put the secret key from Stripe (Developers → API keys) after STRIPE_SECRET_KEY=, then restart the server.'));
+        if (d.error) top.appendChild(row(false, 'Not connected: ' + (d.errorSay || d.error), d.errorFix || 'Open the .env file, put the secret key from Stripe (Developers → API keys) after STRIPE_SECRET_KEY=, then restart the server.'));
         else if (d.account) top.appendChild(row(true, 'Connected to Stripe' + (d.account.name ? ' account "' + d.account.name + '"' : '') + ' (' + d.account.id + (d.account.country ? ', ' + d.account.country : '') + ')'));
         else top.appendChild(row(true, 'Connected to Stripe.'));
         top.appendChild(row(d.mode === 'live' ? true : null, d.mode === 'live' ? 'LIVE mode: real cards, real money.' : d.mode === 'mock' ? 'Test server (fake Stripe).' : 'Test mode: no real money moves. Use the test card 4242 4242 4242 4242.', d.mode === 'live' ? '' : 'To accept real payments, switch the key in .env to the live secret key (starts with sk_live_). See STRIPE-SETUP.txt.'));
@@ -346,6 +475,8 @@
         top.appendChild(row(d.webhook.enabled ? true : null, d.webhook.enabled ? 'Webhook is on.' : 'Webhook is not set up (the site still works).', d.webhook.enabled ? '' : 'Recommended for live: it confirms an order even if the buyer closes the tab. Add this URL in Stripe → Developers → Webhooks: ' + d.webhook.url));
         top.appendChild(row(null, 'Site address used for payment links: ' + d.baseUrl, 'Refund window: ' + d.refundDays + ' days.'));
         (d.warnings || []).forEach(function (w) { top.appendChild(row(false, w)); });
+        if (d.lastCheckoutError) top.appendChild(row(false, 'The last customer checkout failed: ' + d.lastCheckoutError.say, d.lastCheckoutError.fix + ' (' + when(d.lastCheckoutError.at) + ')'));
+        if (d.account && d.account.country === 'IN') top.appendChild(row(d.india ? true : null, d.india ? 'India export mode is on (billing address is collected).' : 'Your Stripe account is in India.', d.india ? '' : 'Payments from customers outside India need export details. Add STRIPE_INDIA_EXPORT=1 to .env and restart. See STRIPE-SETUP.txt.'));
       }).catch(function (e) { top.textContent = e.message; });
     }
     function history() {
@@ -362,7 +493,26 @@
         hist.appendChild(h('p', {}, h('button', { class: 'btn g s', text: 'Refresh', onclick: history })));
       }).catch(function (e) { hist.textContent = ''; hist.appendChild(h('p', { class: 'msg bad', text: e.message })); });
     }
-    check(); history();
+    function products(sync) {
+      prodBox.textContent = ''; prodBox.appendChild(h('p', { text: sync ? 'Reading your products from Stripe…' : 'Loading…' }));
+      json(sync ? '/api/admin/catalog/sync' : '/api/admin/catalog', sync ? {} : undefined).then(function (d) {
+        prodBox.textContent = '';
+        prodBox.appendChild(h('div', { class: 'row', style: 'justify-content:space-between' }, h('strong', { text: 'Products managed in Stripe' }), h('button', { class: 'btn g s', text: 'Sync now', onclick: function () { products(true); } })));
+        if (!d.enabled) { prodBox.appendChild(row(null, 'Stripe product sync is switched off (STRIPE_CATALOG=off). The website uses products.json.')); }
+        else if (d.ok === false) prodBox.appendChild(row(false, 'Could not read products from Stripe: ' + d.error, (d.errorFix || '') + ' The website keeps using the last known list.'));
+        else if (d.ok === true) prodBox.appendChild(row(true, 'Synced with Stripe ' + when(d.at) + '. ' + d.stripeCount + ' product(s) found in Stripe. Checked again every ' + Math.round(d.everySeconds / 60) + ' minutes and whenever Stripe sends a webhook.'));
+        else prodBox.appendChild(row(null, 'Not synced yet in this run. Press "Sync now".', 'Change a product in the Stripe Dashboard, then it shows here and on the website after a sync.'));
+        (d.issues || []).forEach(function (i) { prodBox.appendChild(row(i.level === 'warn' ? false : null, (i.product ? i.product + ': ' : '') + i.text)); });
+        prodBox.appendChild(table(['Product', 'Price', 'Where it comes from', 'Download file', ''], d.items.map(function (x) {
+          return td(h('div', {}, x.name, h('div', { class: 'note', text: '/p/' + x.id })), '$' + Number(x.price).toFixed(2),
+            h('span', { class: 'st ' + (x.source === 'stripe' ? 'paid' : 'expired'), text: x.source === 'stripe' ? 'Stripe' : 'products.json only' }),
+            x.tradestation ? 'Sent per order' : x.file ? 'Uploaded' : h('span', { class: 'st refund_requested', text: 'Not uploaded' }),
+            x.stripe_id ? h('a', { href: 'https://dashboard.stripe.com/' + (d.mode === 'live' ? '' : 'test/') + 'products/' + x.stripe_id, target: '_blank', rel: 'noopener', text: 'Open in Stripe ↗' }) : '');
+        })));
+        prodBox.appendChild(h('p', { class: 'note', text: 'Edit name, description, price, image and "archived" in the Stripe Dashboard (Product catalogue). Archive a product to hide it; never delete one that has been sold. See STRIPE-SETUP.txt section 9.' }));
+      }).catch(function (e) { prodBox.textContent = ''; prodBox.appendChild(h('p', { class: 'msg bad', text: e.message })); });
+    }
+    check(); products(); history();
   }
 
   function emails(m) {

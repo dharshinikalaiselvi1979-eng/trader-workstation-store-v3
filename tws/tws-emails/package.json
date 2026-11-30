@@ -1,0 +1,13 @@
+{
+  "name": "tws-emails",
+  "version": "1.0.0",
+  "description": "Trader WorkStation customer emails and live session reminders",
+  "main": "index.js",
+  "scripts": {
+    "preview": "node test-send.js --preview",
+    "reminders": "node index.js"
+  },
+  "dependencies": {
+    "nodemailer": "^6.9.0"
+  }
+}

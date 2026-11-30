@@ -1,0 +1,153 @@
+LIVE SESSIONS PAGE: SETUP GUIDE
+================================
+
+WHAT YOU GET
+- A new "Live" page (live.html) in the main menu. Visitors watch your live session there.
+- A red "LIVE NOW" banner and a pulsing dot in the menu on every page while a session is on.
+- A "Live stream" card in Admin > Live sessions. You paste the video ID and press "Go live".
+- Two ways to stream:
+    1. YouTube  = free, anyone with the link can watch.
+    2. Mux      = can be CUSTOMERS ONLY (only signed-in buyers with a paid order can watch).
+- A REGISTERED MEMBERS list (people who used "Reserve my spot"):
+    * Admin > Live sessions: full list with a session filter, search, Copy emails and Download CSV.
+    * Admin > Dashboard: the next session's members, with a button to open the full list.
+- Terms, Privacy and Risk pages updated with live-session wording.
+
+Your client runs OBS and streams to YouTube or Mux. The website only EMBEDS the stream.
+The website never stores or sees the OBS stream key. Never paste a stream key into the site.
+
+
+1) INSTALL (about 5 minutes)
+----------------------------
+A. Copy these two files into the project ROOT (the folder that has server.js):
+      live-stream.js
+      install-live.js
+
+B. Copy these files into the project's public/ folder (replace the old ones):
+      live.html        (new)
+      live.js          (new)
+      admin.js         (replaces the old one)
+      rocket.js        (replaces the old one)
+      nathan-live.js   (new, adds the members list to Nathan's dashboard)
+      terms.html, privacy.html, risk-disclosure.html   (replace the old ones)
+
+C. Open a terminal in the project root and run:
+      node install-live.js
+   It adds ONE line to server.js (and makes a backup: server.js.before-live).
+   Running it twice is safe.
+
+D. Restart the server (Ctrl+C, then: node server.js).
+
+E. Open /admin.html > Live sessions. You should see the "Live stream (website player)" card at the top.
+   If you see "not installed on the server yet", step C or D was missed.
+
+If install-live.js says it cannot find a variable, send me the message it printed.
+Manual fallback: add this line in server.js after db, admin, err, save, limited, isPaidLike,
+now, DATA and currentUser are defined, and just before the line that starts
+app.get('/api/admin/orders'  :
+      require('./live-stream')(app, { db, admin, err, save, limited, isPaidLike, now, DATA, currentUser });
+
+
+2) GOING LIVE WITH YOUTUBE (free, simplest)
+-------------------------------------------
+1. In YouTube Studio: Create > Go live. Copy the stream key into OBS (OBS only, not the site).
+2. Visibility: Public or Unlisted. (Unlisted is not private: anyone with the link can watch.)
+3. Copy the video link (or the 11-character video ID).
+4. Admin > Live sessions > Live stream card:
+      Stream comes from = YouTube (public)
+      Paste the link/ID, add a title, press "Show Starting soon" (optional), then "Go live".
+5. When finished press "End session". "Hide" removes the section from the page.
+
+
+3) GOING LIVE WITH MUX, CUSTOMERS ONLY (private)
+------------------------------------------------
+Do this once:
+1. Create a Mux account (mux.com) and open Video > Live Streams > Create new live stream.
+2. Set the playback policy to SIGNED (for customers only). Use PUBLIC only if you want anyone to watch.
+3. Mux shows an RTMP address and a stream key. These go into OBS only (Settings > Stream > Custom).
+4. Mux shows a Playback ID. This is what you paste into the site (it is not secret on its own,
+   because the signed policy needs a token that only the server can create).
+5. In Mux: Settings > Signing Keys > Create new key. You get a Key ID and a Private key.
+6. Put them in the server's .env file (never in any website file, never in an email or chat):
+      MUX_SIGNING_KEY_ID=paste_key_id_here
+      MUX_SIGNING_KEY_PRIVATE=paste_base64_private_key_here
+   Optional: LIVE_TOKEN_HOURS=6   (how long a viewing pass lasts, 1 to 24 hours)
+7. Restart the server. The admin card shows a warning until the keys are found.
+
+Every session:
+1. Start OBS (to the Mux address and key).
+2. Admin > Live sessions > Live stream card:
+      Stream comes from = Mux, Who can watch = Paid customers only
+      Paste the Playback ID, add a title, press "Go live".
+3. Press "End session" when finished.
+
+Who gets in (customers only):
+- Signed-in user who has a PAID order: yes.
+- Someone who opens their order link from the receipt email: yes.
+- Signed out, no order, pending, or REFUNDED order: no (they see a clear message, never the video).
+- The Playback ID is never sent to people who are not allowed in.
+Note: no website can stop someone pointing a camera or screen recorder at their own screen.
+Customers-only access keeps casual sharing out; the Terms forbid recording and re-sharing.
+
+
+4) TIP: SEND PEOPLE TO THE PLAYER
+---------------------------------
+When you schedule a session below the card, put your Live page address in "Join link":
+      https://YOUR-DOMAIN/live.html
+Reminder emails then send people straight to the player.
+
+
+5) TEST CHECKLIST
+-----------------
+[ ] Restart, open Admin > Live sessions, the card shows.
+[ ] YouTube: paste any public video ID, press Go live. /live.html plays it.
+    The menu shows a red dot on "Live" and a LIVE NOW banner shows on other pages.
+[ ] Press End session: the page says "This session has ended". Hide: "No live session right now".
+[ ] Check on a phone and in both Day and Night themes.
+[ ] Mux customers only (needs the Mux keys):
+      - signed out        -> "This session is for customers" with a Sign in button
+      - account, no order -> "could not find a paid order"
+      - account with paid order -> video plays
+      - refunded order    -> blocked
+
+
+5b) REGISTERED MEMBERS LIST (admin AND Nathan's dashboard)
+----------------------------------------------------------
+Already installed the Live page? Do this (about 2 minutes):
+   - Copy to the project root (replace):     live-stream.js   install-live.js
+   - Copy to public/ (replace or new):       admin.js   nathan-live.js
+   - Run:  node install-live.js     (it updates the one live-stream line in server.js
+                                     so Nathan's dashboard is included; backup: server.js.before-nathan)
+   - Restart the server.
+Not installed yet? The normal steps in section 1 now include everything (add nathan-live.js to public/).
+
+Where it shows:
+   - Admin > Live sessions: full list. Admin > Dashboard: next session's members + "Open the full list".
+   - Nathan's dashboard (/nathan.html): after he signs in as usual, a "Live sessions" button appears at the
+     bottom-left with the number registered for the next session. It opens a side panel with the same list.
+     Nothing shows before he signs in. His token or the admin token both work. No edit of nathan.html is needed:
+     the server adds one script line to that page when it is opened.
+   - Optional: to show the list inside a page section instead of the button, add this line anywhere in
+     nathan.html:   <div id="liveMembers"></div>
+What the list shows (never on public pages, customers can't see it):
+   - Name, email, when they registered, which session, and why they want to join.
+   - Status: Customer = has a paid order. Account = has signed in on the website. Visitor = neither yet.
+   - Filter: next session (default), everyone, one session, or the waiting list
+     (people who left details when no session was scheduled).
+   - Search box, "Copy emails", "Download CSV" (opens safely in Excel) and "Refresh".
+Contact-form messages are never included.
+If nothing appears for Nathan: check that public/nathan-live.js exists and the server was restarted.
+
+6) GOOD TO KNOW
+---------------
+- Mux charges for live streaming and viewing minutes. Check mux.com/pricing before the first session.
+- The old "Live sessions" scheduler and the home page reserve form are unchanged.
+- Stream settings are saved in data/live-stream.json (no stream keys are stored anywhere).
+- Terms, Privacy and Risk pages now mention live sessions, YouTube/Mux, and no recording.
+  The effective date on those three pages is November 26, 2026.
+  The bracketed placeholders (address, county, email, hosting) still need your real details.
+
+OPTIONAL SMALL FIX (not applied, your call)
+- On phones in the Day theme a faint grey shadow shows on the right edge of every page.
+  It is the hidden cart drawer's shadow. To remove it, add this line at the end of rocket.css:
+      .cart-drawer:not(.open){box-shadow:none}
